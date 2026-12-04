@@ -1,0 +1,897 @@
+<script lang="ts">
+    import { onMount } from "svelte";
+
+    interface Props {
+        imageBase64: string;
+        onExport: (annotatedBase64: string) => void;
+    }
+
+    let { imageBase64, onExport }: Props = $props();
+
+    type Tool =
+        | "select"
+        | "rect"
+        | "arrow"
+        | "highlighter"
+        | "pen"
+        | "text"
+        | "blur"
+        | "censor";
+
+    interface DrawShape {
+        id: string;
+        tool: Exclude<Tool, "select">;
+        color: string;
+        strokeWidth: number;
+        x1: number;
+        y1: number;
+        x2: number;
+        y2: number;
+        points?: { x: number; y: number }[];
+        text?: string;
+        hasBg?: boolean;
+        bgColor?: string;
+    }
+
+    const PALETTE = [
+        { hex: "#E11D48", name: "Merah Marun" },
+        { hex: "#F59E0B", name: "Amber" },
+        { hex: "#10B981", name: "Zamrud" },
+        { hex: "#2563EB", name: "Safir" },
+        { hex: "#0F172A", name: "Hitam" },
+    ] as const;
+
+    const TEXT_BG_PALETTE = [
+        { hex: "#0F172A", name: "Hitam" },
+        { hex: "#FFFFFF", name: "Putih" },
+        { hex: "#E11D48", name: "Merah Marun" },
+        { hex: "#F59E0B", name: "Amber" },
+        { hex: "#10B981", name: "Zamrud" },
+        { hex: "#2563EB", name: "Safir" },
+    ] as const;
+
+    const STROKE_OPTIONS = [
+        { value: 4, label: "Light" },
+        { value: 8, label: "Medium" },
+        { value: 12, label: "Bold" },
+    ] as const;
+
+    let canvasEl: HTMLCanvasElement;
+    let offscreenCanvas: HTMLCanvasElement | null = null;
+    let imgObj = new Image();
+
+    let activeTool = $state<Tool>("rect");
+    let activeColor = $state<string>("#E11D48");
+    let activeStroke = $state<number>(4);
+
+    let showColorPicker = $derived(
+        activeTool !== "blur" &&
+            activeTool !== "censor" &&
+            activeTool !== "select",
+    );
+
+    let showStrokePicker = $derived(
+        activeTool === "arrow" ||
+            activeTool === "rect" ||
+            activeTool === "text" ||
+            activeTool === "pen",
+    );
+
+    // Opsi khusus Tool Teks
+    let textUseBg = $state<boolean>(true);
+    let textBgColor = $state<string>("#0F172A");
+    let pendingTextPos = $state<{ x: number; y: number } | null>(null);
+    let pendingTextInput = $state<string>("");
+    let textInputEl = $state<HTMLInputElement | null>(null);
+    let censorColor = $state<string>("#0F172A");
+
+    // State Gambar, Undo/Redo, Seleksi, & Pan/Zoom
+    let shapes = $state<DrawShape[]>([]);
+    let redoStack = $state<DrawShape[]>([]);
+    let currentShape = $state<DrawShape | null>(null);
+    let selectedShapeId = $state<string | null>(null);
+    let drawing = $state(false);
+    let draggingShape = $state(false);
+    let dragLastPt = $state<{ x: number; y: number } | null>(null);
+
+    let zoom = $state<number>(1);
+    let panX = $state<number>(0);
+    let panY = $state<number>(0);
+    let isPanning = $state<boolean>(false);
+    let panStart = $state<{ x: number; y: number }>({ x: 0, y: 0 });
+    let ctrlPressed = $state<boolean>(false);
+
+    function getScaleFactor(): number {
+        if (!canvasEl || canvasEl.width === 0) return 1;
+        return Math.max(1, canvasEl.width / 1280);
+    }
+
+    function redraw() {
+        if (!canvasEl || !imgObj.complete || imgObj.naturalWidth === 0) return;
+        const ctx = canvasEl.getContext("2d");
+        if (!ctx) return;
+
+        canvasEl.width = imgObj.naturalWidth;
+        canvasEl.height = imgObj.naturalHeight;
+        ctx.clearRect(0, 0, canvasEl.width, canvasEl.height);
+        ctx.drawImage(imgObj, 0, 0);
+
+        const allShapes = currentShape ? [...shapes, currentShape] : shapes;
+        for (const s of allShapes) {
+            drawSingleShape(ctx, s, s.id === selectedShapeId);
+        }
+    }
+
+    function renderPixelatedBlur(
+        ctx: CanvasRenderingContext2D,
+        rx: number,
+        ry: number,
+        rw: number,
+        rh: number,
+        // borderColor: string,
+        // strokeWidth: number,
+    ) {
+        if (rw < 4 || rh < 4 || !offscreenCanvas) return;
+
+        const pixelSize = Math.max(10, Math.round(getScaleFactor() * 14));
+        const sw = Math.max(1, Math.floor(rw / pixelSize));
+        const sh = Math.max(1, Math.floor(rh / pixelSize));
+
+        const tmp = document.createElement("canvas");
+        tmp.width = sw;
+        tmp.height = sh;
+        const tctx = tmp.getContext("2d");
+        if (tctx) {
+            tctx.imageSmoothingEnabled = false;
+            tctx.drawImage(offscreenCanvas, rx, ry, rw, rh, 0, 0, sw, sh);
+
+            ctx.save();
+            ctx.imageSmoothingEnabled = false;
+            ctx.drawImage(tmp, 0, 0, sw, sh, rx, ry, rw, rh);
+            // ctx.strokeStyle = borderColor;
+            // ctx.lineWidth = Math.max(2, strokeWidth * getScaleFactor() * 0.5);
+            // ctx.strokeRect(rx, ry, rw, rh);
+            ctx.restore();
+        }
+    }
+
+    function drawSingleShape(
+        ctx: CanvasRenderingContext2D,
+        s: DrawShape,
+        isSelected: boolean,
+    ) {
+        const scale = getScaleFactor();
+        const lineW = Math.max(2, s.strokeWidth * scale);
+
+        ctx.save();
+        ctx.strokeStyle = s.color;
+        ctx.fillStyle = s.color;
+        ctx.lineWidth = lineW;
+        ctx.lineCap = "round";
+        ctx.lineJoin = "round";
+
+        if (s.tool === "rect") {
+            ctx.strokeRect(s.x1, s.y1, s.x2 - s.x1, s.y2 - s.y1);
+        } else if (s.tool === "censor") {
+            const rx = Math.min(s.x1, s.x2);
+            const ry = Math.min(s.y1, s.y2);
+            const rw = Math.abs(s.x2 - s.x1);
+            const rh = Math.abs(s.y2 - s.y1);
+            ctx.fillStyle = s.color;
+            ctx.fillRect(rx, ry, rw, rh);
+        } else if (s.tool === "blur") {
+            const rx = Math.min(s.x1, s.x2);
+            const ry = Math.min(s.y1, s.y2);
+            const rw = Math.abs(s.x2 - s.x1);
+            const rh = Math.abs(s.y2 - s.y1);
+            renderPixelatedBlur(ctx, rx, ry, rw, rh);
+        } else if (s.tool === "highlighter") {
+            ctx.globalAlpha = 0.38;
+            ctx.lineWidth = lineW * 4.5;
+            ctx.lineCap = "butt";
+            if (s.points && s.points.length > 1) {
+                ctx.beginPath();
+                ctx.moveTo(s.points[0].x, s.points[0].y);
+                for (let i = 1; i < s.points.length; i++) {
+                    ctx.lineTo(s.points[i].x, s.points[i].y);
+                }
+                ctx.stroke();
+            } else {
+                ctx.beginPath();
+                ctx.moveTo(s.x1, s.y1);
+                ctx.lineTo(s.x2, s.y2);
+                ctx.stroke();
+            }
+        } else if (s.tool === "arrow") {
+            const headLen = lineW * 3.8 + 8 * scale;
+            const angle = Math.atan2(s.y2 - s.y1, s.x2 - s.x1);
+            ctx.beginPath();
+            ctx.moveTo(s.x1, s.y1);
+            ctx.lineTo(s.x2, s.y2);
+            ctx.stroke();
+
+            ctx.beginPath();
+            ctx.moveTo(s.x2, s.y2);
+            ctx.lineTo(
+                s.x2 - headLen * Math.cos(angle - Math.PI / 6),
+                s.y2 - headLen * Math.sin(angle - Math.PI / 6),
+            );
+            ctx.lineTo(
+                s.x2 - headLen * Math.cos(angle + Math.PI / 6),
+                s.y2 - headLen * Math.sin(angle + Math.PI / 6),
+            );
+            ctx.closePath();
+            ctx.fill();
+        } else if (s.tool === "pen" && s.points && s.points.length > 1) {
+            ctx.beginPath();
+            ctx.moveTo(s.points[0].x, s.points[0].y);
+            for (let i = 1; i < s.points.length; i++) {
+                ctx.lineTo(s.points[i].x, s.points[i].y);
+            }
+            ctx.stroke();
+        } else if (s.tool === "text" && s.text) {
+            const fontSize = Math.round((16 + s.strokeWidth * 2.5) * scale);
+            ctx.font = `bold ${fontSize}px sans-serif`;
+            const metrics = ctx.measureText(s.text);
+            const padX = Math.round(10 * scale);
+            const padY = Math.round(6 * scale);
+
+            if (s.hasBg) {
+                ctx.fillStyle = s.bgColor || "#0F172A";
+                ctx.beginPath();
+                ctx.roundRect(
+                    s.x1 - padX,
+                    s.y1 - fontSize,
+                    metrics.width + padX * 2,
+                    fontSize + padY * 1.5,
+                    6 * scale,
+                );
+                ctx.fill();
+            }
+
+            ctx.fillStyle = s.color;
+            ctx.fillText(s.text, s.x1, s.y1);
+        }
+
+        if (isSelected) {
+            const b = getShapeBounds(s);
+            ctx.save();
+            ctx.strokeStyle = "#38bdf8";
+            ctx.lineWidth = Math.max(2, 2 * scale);
+            ctx.setLineDash([6 * scale, 4 * scale]);
+            ctx.strokeRect(
+                b.minX - 6,
+                b.minY - 6,
+                b.maxX - b.minX + 12,
+                b.maxY - b.minY + 12,
+            );
+            ctx.restore();
+        }
+
+        ctx.restore();
+    }
+
+    function getShapeBounds(s: DrawShape) {
+        if (
+            (s.tool === "pen" || s.tool === "highlighter") &&
+            s.points?.length
+        ) {
+            let minX = Infinity,
+                minY = Infinity,
+                maxX = -Infinity,
+                maxY = -Infinity;
+            for (const p of s.points) {
+                if (p.x < minX) minX = p.x;
+                if (p.y < minY) minY = p.y;
+                if (p.x > maxX) maxX = p.x;
+                if (p.y > maxY) maxY = p.y;
+            }
+            return { minX, minY, maxX, maxY };
+        }
+        if (s.tool === "text" && s.text && canvasEl) {
+            const ctx = canvasEl.getContext("2d");
+            const scale = getScaleFactor();
+            const fontSize = Math.round((16 + s.strokeWidth * 2.5) * scale);
+            if (ctx) {
+                ctx.font = `bold ${fontSize}px sans-serif`;
+                const w = ctx.measureText(s.text).width;
+                return {
+                    minX: s.x1 - 8,
+                    minY: s.y1 - fontSize,
+                    maxX: s.x1 + w + 8,
+                    maxY: s.y1 + 8,
+                };
+            }
+        }
+        return {
+            minX: Math.min(s.x1, s.x2),
+            minY: Math.min(s.y1, s.y2),
+            maxX: Math.max(s.x1, s.x2),
+            maxY: Math.max(s.y1, s.y2),
+        };
+    }
+
+    function hitTestShape(pt: { x: number; y: number }): DrawShape | null {
+        const pad = 14 * getScaleFactor();
+        for (let i = shapes.length - 1; i >= 0; i--) {
+            const b = getShapeBounds(shapes[i]);
+            if (
+                pt.x >= b.minX - pad &&
+                pt.x <= b.maxX + pad &&
+                pt.y >= b.minY - pad &&
+                pt.y <= b.maxY + pad
+            ) {
+                return shapes[i];
+            }
+        }
+        return null;
+    }
+
+    function getCanvasCoords(e: PointerEvent) {
+        const rect = canvasEl.getBoundingClientRect();
+        const scaleX = canvasEl.width / rect.width;
+        const scaleY = canvasEl.height / rect.height;
+        return {
+            x: (e.clientX - rect.left) * scaleX,
+            y: (e.clientY - rect.top) * scaleY,
+        };
+    }
+
+    function handlePointerDown(e: PointerEvent) {
+        // Ctrl + Drag atau Klik Tengah Mouse -> Panning kanvas
+        if (e.button === 1 || e.ctrlKey || ctrlPressed) {
+            isPanning = true;
+            panStart = { x: e.clientX - panX, y: e.clientY - panY };
+            return;
+        }
+
+        const pt = getCanvasCoords(e);
+
+        if (activeTool === "select") {
+            const hit = hitTestShape(pt);
+            if (hit) {
+                selectedShapeId = hit.id;
+                draggingShape = true;
+                dragLastPt = pt;
+                redraw();
+            } else {
+                selectedShapeId = null;
+                isPanning = true;
+                panStart = { x: e.clientX - panX, y: e.clientY - panY };
+                redraw();
+            }
+            return;
+        }
+
+        selectedShapeId = null;
+
+        if (activeTool === "text") {
+            pendingTextPos = pt;
+            pendingTextInput = "";
+            setTimeout(() => textInputEl?.focus(), 20);
+            return;
+        }
+
+        drawing = true;
+        currentShape = {
+            id: `sh-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            tool: activeTool,
+            color: activeTool === "censor" ? censorColor : activeColor,
+            strokeWidth: activeStroke,
+            x1: pt.x,
+            y1: pt.y,
+            x2: pt.x,
+            y2: pt.y,
+            points:
+                activeTool === "pen" || activeTool === "highlighter"
+                    ? [pt]
+                    : undefined,
+        };
+    }
+
+    function handlePointerMove(e: PointerEvent) {
+        if (isPanning) {
+            panX = e.clientX - panStart.x;
+            panY = e.clientY - panStart.y;
+            return;
+        }
+
+        if (draggingShape && selectedShapeId && dragLastPt) {
+            const pt = getCanvasCoords(e);
+            const dx = pt.x - dragLastPt.x;
+            const dy = pt.y - dragLastPt.y;
+            dragLastPt = pt;
+
+            shapes = shapes.map((s) => {
+                if (s.id !== selectedShapeId) return s;
+                return {
+                    ...s,
+                    x1: s.x1 + dx,
+                    y1: s.y1 + dy,
+                    x2: s.x2 + dx,
+                    y2: s.y2 + dy,
+                    points: s.points?.map((p) => ({
+                        x: p.x + dx,
+                        y: p.y + dy,
+                    })),
+                };
+            });
+            redraw();
+            return;
+        }
+
+        if (!drawing || !currentShape) return;
+        const pt = getCanvasCoords(e);
+        if (
+            (currentShape.tool === "pen" ||
+                currentShape.tool === "highlighter") &&
+            currentShape.points
+        ) {
+            currentShape.points = [...currentShape.points, pt];
+        } else {
+            currentShape.x2 = pt.x;
+            currentShape.y2 = pt.y;
+        }
+        redraw();
+    }
+
+    function handlePointerUp() {
+        if (isPanning) {
+            isPanning = false;
+            return;
+        }
+        if (draggingShape) {
+            draggingShape = false;
+            dragLastPt = null;
+            emitFlattened();
+            return;
+        }
+        if (!drawing || !currentShape) return;
+        drawing = false;
+        shapes = [...shapes, currentShape];
+        redoStack = [];
+        currentShape = null;
+        redraw();
+        emitFlattened();
+    }
+
+    function commitPendingText() {
+        if (pendingTextPos && pendingTextInput.trim()) {
+            shapes = [
+                ...shapes,
+                {
+                    id: `txt-${Date.now()}`,
+                    tool: "text",
+                    color: activeColor,
+                    strokeWidth: activeStroke,
+                    x1: pendingTextPos.x,
+                    y1: pendingTextPos.y,
+                    x2: pendingTextPos.x,
+                    y2: pendingTextPos.y,
+                    text: pendingTextInput.trim(),
+                    hasBg: textUseBg,
+                    bgColor: textBgColor,
+                },
+            ];
+            redoStack = [];
+            redraw();
+            emitFlattened();
+        }
+        pendingTextPos = null;
+        pendingTextInput = "";
+    }
+
+    function emitFlattened() {
+        if (!canvasEl) return;
+        const prevSel = selectedShapeId;
+        if (prevSel) {
+            selectedShapeId = null;
+            redraw();
+        }
+        const dataURL = canvasEl.toDataURL("image/png");
+        const rawBase64 = dataURL.replace(/^data:image\/png;base64,/, "");
+        onExport(rawBase64);
+        if (prevSel) {
+            selectedShapeId = prevSel;
+            redraw();
+        }
+    }
+
+    function handleUndo() {
+        if (shapes.length === 0) return;
+        const last = shapes[shapes.length - 1];
+        shapes = shapes.slice(0, -1);
+        redoStack = [...redoStack, last];
+        selectedShapeId = null;
+        redraw();
+        emitFlattened();
+    }
+
+    function handleRedo() {
+        if (redoStack.length === 0) return;
+        const restored = redoStack[redoStack.length - 1];
+        redoStack = redoStack.slice(0, -1);
+        shapes = [...shapes, restored];
+        selectedShapeId = null;
+        redraw();
+        emitFlattened();
+    }
+
+    function handleClear() {
+        shapes = [];
+        redoStack = [];
+        selectedShapeId = null;
+        zoom = 1;
+        panX = 0;
+        panY = 0;
+        redraw();
+        emitFlattened();
+    }
+
+    function handleWheel(e: WheelEvent) {
+        if (e.ctrlKey || e.metaKey) {
+            e.preventDefault();
+            const delta = e.deltaY < 0 ? 0.15 : -0.15;
+            zoom = Math.min(
+                3,
+                Math.max(0.5, Number((zoom + delta).toFixed(2))),
+            );
+        }
+    }
+
+    function handleKeyDown(e: KeyboardEvent) {
+        if (e.key === "Control" || e.metaKey) {
+            ctrlPressed = true;
+        }
+
+        const tag = (e.target as HTMLElement)?.tagName;
+        if (tag === "INPUT" || tag === "TEXTAREA") return;
+
+        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") {
+            e.preventDefault();
+            if (e.shiftKey) {
+                handleRedo();
+            } else {
+                handleUndo();
+            }
+            return;
+        }
+
+        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "y") {
+            e.preventDefault();
+            handleRedo();
+            return;
+        }
+
+        if ((e.key === "Delete" || e.key === "Backspace") && selectedShapeId) {
+            e.preventDefault();
+            shapes = shapes.filter((s) => s.id !== selectedShapeId);
+            selectedShapeId = null;
+            redraw();
+            emitFlattened();
+            return;
+        }
+
+        if (e.ctrlKey || e.metaKey || e.altKey) return;
+
+        switch (e.key.toLowerCase()) {
+            case "v":
+                activeTool = "select";
+                break;
+            case "r":
+                activeTool = "rect";
+                break;
+            case "a":
+                activeTool = "arrow";
+                break;
+            case "h":
+                activeTool = "highlighter";
+                break;
+            case "p":
+                activeTool = "pen";
+                break;
+            case "t":
+                activeTool = "text";
+                break;
+            case "b":
+                activeTool = "blur";
+                break;
+            case "s":
+                activeTool = "censor";
+                break;
+        }
+    }
+
+    function handleKeyUp(e: KeyboardEvent) {
+        if (e.key === "Control" || !e.ctrlKey) {
+            ctrlPressed = false;
+        }
+    }
+
+    onMount(() => {
+        window.addEventListener("keydown", handleKeyDown, true);
+        window.addEventListener("keyup", handleKeyUp, true);
+
+        imgObj.onload = () => {
+            offscreenCanvas = document.createElement("canvas");
+            offscreenCanvas.width = imgObj.naturalWidth;
+            offscreenCanvas.height = imgObj.naturalHeight;
+            offscreenCanvas.getContext("2d")?.drawImage(imgObj, 0, 0);
+            redraw();
+        };
+        imgObj.src = `data:image/png;base64,${imageBase64}`;
+
+        return () => {
+            window.removeEventListener("keydown", handleKeyDown, true);
+            window.removeEventListener("keyup", handleKeyUp, true);
+        };
+    });
+</script>
+
+<div class="flex flex-col gap-2 w-full items-center text-left">
+    <!-- Baris 1 Toolbar: Deretan Alat di Kiri + Undo / Redo / Reset Sebaris di Kanan -->
+    <div
+        class="flex items-center justify-between gap-2 w-full bg-slate-900 border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs overflow-x-auto"
+    >
+        <div class="flex items-center gap-1 shrink-0">
+            {#each [{ id: "select", label: "Select (V)" }, { id: "rect", label: "Rectangle (R)" }, { id: "arrow", label: "Arrow (A)" }, { id: "highlighter", label: "Highlighter (H)" }, { id: "pen", label: "Pen (P)" }, { id: "text", label: "Text (T)" }, { id: "blur", label: "Blur (B)" }, { id: "censor", label: "Sensor (S)" }] as t}
+                <button
+                    onclick={() => {
+                        activeTool = t.id as Tool;
+                        pendingTextPos = null;
+                    }}
+                    class="px-2 py-1 rounded font-medium transition cursor-pointer whitespace-nowrap {activeTool ===
+                    t.id
+                        ? 'bg-sky-500 text-slate-950 font-semibold'
+                        : 'bg-slate-800 hover:bg-slate-700 text-slate-300'}"
+                >
+                    {t.label}
+                </button>
+            {/each}
+        </div>
+
+        <!-- Undo / Redo / Reset di ujung kanan baris atas -->
+        <div class="flex items-center gap-1 shrink-0">
+            <button
+                onclick={handleUndo}
+                disabled={shapes.length === 0}
+                title="Undo (Ctrl+Z)"
+                class="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-slate-200 font-medium cursor-pointer"
+            >
+                Undo
+            </button>
+            <button
+                onclick={handleRedo}
+                disabled={redoStack.length === 0}
+                title="Redo (Ctrl+Y / Ctrl+Shift+Z)"
+                class="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-slate-200 font-medium cursor-pointer"
+            >
+                Redo
+            </button>
+            <button
+                onclick={handleClear}
+                disabled={shapes.length === 0 &&
+                    redoStack.length === 0 &&
+                    zoom === 1 &&
+                    panX === 0 &&
+                    panY === 0}
+                class="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-slate-200 font-medium cursor-pointer"
+            >
+                Reset
+            </button>
+        </div>
+    </div>
+
+    <!-- Baris 2 (Sub-Toolbar Kontekstual: Warna, Ketebalan, Opsi Teks, atau Warna Sensor) -->
+    {#if showColorPicker || showStrokePicker || activeTool === "text" || activeTool === "censor"}
+        <div
+            class="flex flex-wrap items-center justify-between gap-2 w-full bg-slate-900/90 border border-slate-800 rounded-lg px-3 py-1 text-xs"
+        >
+            <div class="flex flex-wrap items-center gap-2.5">
+                {#if showColorPicker}
+                    <div
+                        class="flex items-center gap-1.5 bg-slate-950 px-2 py-1 rounded border border-slate-800"
+                    >
+                        {#each PALETTE as col}
+                            <button
+                                onclick={() => (activeColor = col.hex)}
+                                title={col.name}
+                                aria-label={col.name}
+                                class="w-3.5 h-3.5 rounded-full border transition cursor-pointer {activeColor ===
+                                col.hex
+                                    ? 'scale-125 ring-2 ring-white border-white'
+                                    : 'border-slate-500'}"
+                                style="background-color: {col.hex};"
+                            ></button>
+                        {/each}
+                    </div>
+                {/if}
+
+                {#if showStrokePicker}
+                    <div
+                        class="flex items-center gap-1 bg-slate-950 p-0.5 rounded border border-slate-800"
+                    >
+                        <span class="text-slate-400">Stroke :</span>
+                        {#each STROKE_OPTIONS as st}
+                            <button
+                                onclick={() => (activeStroke = st.value)}
+                                class="px-2 py-0.5 rounded text-[11px] transition cursor-pointer {activeStroke ===
+                                st.value
+                                    ? 'bg-slate-700 text-white font-semibold'
+                                    : 'text-slate-400 hover:text-slate-200'}"
+                            >
+                                {st.label}
+                            </button>
+                        {/each}
+                    </div>
+                {/if}
+
+                {#if activeTool === "text"}
+                    <div
+                        class="flex items-center gap-2 border-l border-slate-800 pl-2.5"
+                    >
+                        <label
+                            class="flex items-center gap-1.5 text-slate-200 cursor-pointer shrink-0"
+                        >
+                            <input
+                                type="checkbox"
+                                bind:checked={textUseBg}
+                                class="accent-sky-500"
+                            />
+                            <span>Background</span>
+                        </label>
+
+                        {#if textUseBg}
+                            <div class="flex items-center gap-1">
+                                {#each TEXT_BG_PALETTE as bg}
+                                    <button
+                                        onclick={() => (textBgColor = bg.hex)}
+                                        title={bg.name}
+                                        aria-label={bg.name}
+                                        class="w-3.5 h-3.5 rounded-full border transition cursor-pointer {textBgColor ===
+                                        bg.hex
+                                            ? 'scale-125 ring-2 ring-sky-400 border-white'
+                                            : 'border-slate-500'}"
+                                        style="background-color: {bg.hex};"
+                                    ></button>
+                                {/each}
+                            </div>
+                        {/if}
+                    </div>
+                {/if}
+
+                {#if activeTool === "censor"}
+                    <div class="flex items-center gap-2">
+                        <span class="text-slate-300 font-medium">
+                            Warna Sensor:
+                        </span>
+                        <div class="flex items-center gap-1.5">
+                            {#each TEXT_BG_PALETTE as col}
+                                <button
+                                    onclick={() => (censorColor = col.hex)}
+                                    title={col.name}
+                                    aria-label={col.name}
+                                    class="w-3.5 h-3.5 rounded-full border transition cursor-pointer {censorColor ===
+                                    col.hex
+                                        ? 'scale-125 ring-2 ring-sky-400 border-white'
+                                        : 'border-slate-500'}"
+                                    style="background-color: {col.hex};"
+                                ></button>
+                            {/each}
+                        </div>
+                    </div>
+                {/if}
+            </div>
+
+            {#if activeTool === "text"}
+                <span class="text-[11px] text-slate-400 truncate">
+                    Klik gambar untuk mengetik • Enter untuk tempel
+                </span>
+            {:else if activeTool === "censor"}
+                <span class="text-[11px] text-slate-400 truncate">
+                    Seret area untuk menutupi elemen sensitif secara solid
+                </span>
+            {/if}
+        </div>
+    {/if}
+
+    <!-- Input Teks Inline saat User Mengklik Kanvas dengan Tool Teks (T) -->
+    {#if pendingTextPos}
+        <div
+            class="flex items-center gap-2 w-full bg-slate-900 border border-sky-500/60 rounded-lg px-3 py-1.5 text-xs"
+        >
+            <span class="text-sky-400 font-semibold shrink-0">Label Teks:</span>
+            <input
+                bind:this={textInputEl}
+                type="text"
+                bind:value={pendingTextInput}
+                placeholder="Ketik catatan bug lalu tekan Enter..."
+                onkeydown={(e) => {
+                    if (e.key === "Enter") {
+                        e.preventDefault();
+                        commitPendingText();
+                    } else if (e.key === "Escape") {
+                        pendingTextPos = null;
+                    }
+                }}
+                class="flex-1 bg-slate-950 border border-slate-700 rounded px-2.5 py-1 text-xs text-slate-100 focus:outline-none focus:border-sky-500"
+            />
+            <button
+                onclick={commitPendingText}
+                class="px-3 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-white font-medium cursor-pointer"
+            >
+                Tempel Teks
+            </button>
+            <button
+                onclick={() => (pendingTextPos = null)}
+                class="px-2 py-1 rounded bg-slate-800 text-slate-300 cursor-pointer"
+            >
+                Batal
+            </button>
+        </div>
+    {/if}
+
+    <!-- Viewport Kanvas dengan Zoom di Bawah Kiri & Panduan di Bawah Kanan -->
+    <div
+        onwheel={handleWheel}
+        class="w-full h-[50vh] overflow-hidden rounded-lg border border-slate-700 bg-slate-950 flex items-center justify-center relative select-none"
+    >
+        <div
+            style="transform: translate({panX}px, {panY}px) scale({zoom}); transform-origin: center center;"
+            class="transition-transform duration-75"
+        >
+            <canvas
+                bind:this={canvasEl}
+                onpointerdown={handlePointerDown}
+                onpointermove={handlePointerMove}
+                onpointerup={handlePointerUp}
+                class="max-h-[48vh] w-auto object-contain touch-none {activeTool ===
+                    'select' || ctrlPressed
+                    ? isPanning || draggingShape
+                        ? 'cursor-grabbing'
+                        : 'cursor-grab'
+                    : 'cursor-crosshair'}"
+            ></canvas>
+        </div>
+
+        <!-- Kontrol Zoom di Pojok Bawah Kiri -->
+        <div
+            class="absolute bottom-2 left-2 flex items-center gap-1 px-1.5 py-1 rounded-md bg-slate-900/90 border border-slate-800 text-xs shadow-lg"
+        >
+            <button
+                onclick={() =>
+                    (zoom = Math.max(0.5, Number((zoom - 0.15).toFixed(2))))}
+                title="Zoom Out"
+                class="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer"
+            >
+                -
+            </button>
+            <button
+                onclick={() => {
+                    zoom = 1;
+                    panX = 0;
+                    panY = 0;
+                }}
+                title="Reset Zoom & Pan"
+                class="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 font-mono text-[11px] cursor-pointer"
+            >
+                {Math.round(zoom * 100)}%
+            </button>
+            <button
+                onclick={() =>
+                    (zoom = Math.min(3, Number((zoom + 0.15).toFixed(2))))}
+                title="Zoom In"
+                class="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer"
+            >
+                +
+            </button>
+        </div>
+
+        <!-- Panduan Shortcut di Pojok Bawah Kanan -->
+        <div
+            class="absolute bottom-2 right-2 px-2.5 py-1 rounded-md bg-slate-900/85 border border-slate-800 text-[10px] text-slate-400 pointer-events-none"
+        >
+            Ctrl + Scroll untuk Zoom • Select (V) / Ctrl + Drag untuk Geser
+        </div>
+    </div>
+</div>

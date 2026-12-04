@@ -1,0 +1,194 @@
+name: TraceSnap Cross-Platform Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    name: Build Windows (NSIS Installer & Portable ZIP)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.27"
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install Wails CLI
+        run: go install github.com/wailsapp/wails/v2/cmd/wails@latest
+
+      - name: Build Windows Binary & NSIS Installer
+        run: wails build -platform windows/amd64 -nsis
+
+      - name: Package Portable ZIP
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist/portable/data
+          Copy-Item build/bin/TraceSnap.exe dist/portable/TraceSnap.exe
+          Copy-Item README.md dist/portable/README.md
+          Copy-Item THIRD_PARTY_LICENSES.md dist/portable/THIRD_PARTY_LICENSES.md
+          Compress-Archive -Path dist/portable/* -DestinationPath build/bin/TraceSnap-1.0.0-windows-portable.zip -Force
+
+      - name: Upload Windows Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-release
+          path: |
+            build/bin/*-installer.exe
+            build/bin/TraceSnap-1.0.0-windows-portable.zip
+
+  build-linux:
+    name: Build Linux (.deb & .AppImage)
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux GTK/WebKit Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.0-dev pkg-config fuse libfuse2
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.27"
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install Wails CLI
+        run: go install github.com/wailsapp/wails/v2/cmd/wails@latest
+
+      - name: Build Linux Binary
+        run: wails build -platform linux/amd64
+
+      - name: Package .deb
+        run: |
+          mkdir -p dist/deb/DEBIAN dist/deb/usr/local/bin dist/deb/usr/share/applications dist/deb/usr/share/doc/tracesnap
+          cp build/bin/TraceSnap dist/deb/usr/local/bin/tracesnap
+          chmod 755 dist/deb/usr/local/bin/tracesnap
+          cp README.md THIRD_PARTY_LICENSES.md dist/deb/usr/share/doc/tracesnap/
+          cat << 'EOF' > dist/deb/DEBIAN/control
+          Package: tracesnap
+          Version: 1.0.0
+          Section: devel
+          Priority: optional
+          Architecture: amd64
+          Depends: libgtk-3-0, libwebkit2gtk-4.0-37
+          Maintainer: TraceSnap Maintainers <dev@tracesnap.local>
+          Description: Local-First Mobile & Desktop Web Inspector
+          EOF
+          cat << 'EOF' > dist/deb/usr/share/applications/tracesnap.desktop
+          [Desktop Entry]
+          Name=TraceSnap
+          Comment=Local-First Mobile & Desktop Web Inspector
+          Exec=/usr/local/bin/tracesnap
+          Terminal=false
+          Type=Application
+          Categories=Development;WebDevelopment;
+          EOF
+          dpkg-deb --build dist/deb build/bin/tracesnap_1.0.0_amd64.deb
+
+      - name: Package .AppImage
+        run: |
+          mkdir -p dist/AppDir/usr/bin
+          cp build/bin/TraceSnap dist/AppDir/usr/bin/tracesnap
+          cat << 'EOF' > dist/AppDir/AppRun
+          #!/bin/sh
+          HERE="$(dirname "$(readlink -f "${0}")")"
+          exec "${HERE}/usr/bin/tracesnap" "$@"
+          EOF
+          chmod +x dist/AppDir/AppRun
+          cat << 'EOF' > dist/AppDir/tracesnap.desktop
+          [Desktop Entry]
+          Name=TraceSnap
+          Exec=tracesnap
+          Icon=tracesnap
+          Type=Application
+          Categories=Development;
+          EOF
+          printf '\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1f\x15\xc4\x89\x00\x00\x00\nIDATx\x9cc\x00\x01\x00\x00\x05\x00\x01\r\n-\xb4\x00\x00\x00\x00IEND\xaeB`\x82' > dist/AppDir/tracesnap.png
+          wget -q https://github.com/AppImage/AppImageKit/releases/download/continuous/appimagetool-x86_64.AppImage -O /tmp/appimagetool
+          chmod +x /tmp/appimagetool
+          ARCH=x86_64 /tmp/appimagetool --appimage-extract-and-run dist/AppDir build/bin/TraceSnap-1.0.0-x86_64.AppImage
+
+      - name: Upload Linux Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-release
+          path: |
+            build/bin/tracesnap_1.0.0_amd64.deb
+            build/bin/TraceSnap-1.0.0-x86_64.AppImage
+
+  build-macos:
+    name: Build macOS (Universal DMG + Ad-Hoc Signing)
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.27"
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install Wails CLI
+        run: go install github.com/wailsapp/wails/v2/cmd/wails@latest
+
+      - name: Build macOS Universal App Bundle
+        run: wails build -platform darwin/universal
+
+      - name: Ad-Hoc Code Signing & Package DMG
+        run: |
+          codesign --force --deep --sign - build/bin/TraceSnap.app
+          mkdir -p dist/dmg
+          cp -R build/bin/TraceSnap.app dist/dmg/
+          ln -s /Applications dist/dmg/Applications
+          hdiutil create -volname "TraceSnap" -srcfolder dist/dmg -ov -format UDZO build/bin/TraceSnap-1.0.0-beta.1.dmg
+
+      - name: Upload macOS Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-release
+          path: build/bin/TraceSnap-1.0.0-beta.1.dmg
+
+  publish-github-release:
+    name: Publish GitHub Release
+    needs: [build-windows, build-linux, build-macos]
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download All Artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            artifacts/windows-release/*
+            artifacts/linux-release/*
+            artifacts/macos-release/*

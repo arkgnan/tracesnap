@@ -1,0 +1,1657 @@
+<script lang="ts">
+  import { onMount } from "svelte";
+  import {
+    RestartADBServer,
+    GetSystemStatus,
+    GetMobileDevices,
+    GetDesktopBrowsers,
+    ScanLocalDevPorts,
+    ForwardLocalPort,
+    ForwardLocalDomain,
+    GetActiveTunnels,
+    StopTunnel,
+    StartWirelessPairing,
+    StopWirelessPairing,
+    StartShowcaseMode,
+    StopShowcaseMode,
+    ConnectMobileTab,
+    LaunchDesktopSession,
+    DisconnectSession,
+    SetNetworkCondition,
+    ClearSiteData,
+    CaptureScreenshot,
+    SaveScreenshot,
+    CopyScreenshotToClipboard,
+    ReplayFailedRequest,
+    StartDOMPicker,
+    CancelDOMPicker,
+    UpdateDOMAttribute,
+    RemoveDOMAttribute,
+    UpdateDOMText,
+    UpdateDOMHTML,
+    ResetDOMElement,
+    GetDOMDiff,
+    GetActiveEncoder,
+    StartScreenRecording,
+    StopScreenRecording,
+    SaveRecordingFile,
+    GetVideoPreview,
+    GetAppConfig,
+    GetConfigStoreInfo,
+    SaveAppConfig,
+    EnablePortableMode,
+    DisablePortableMode,
+    MarkWhatsNewSeen,
+    ToggleRoadmapVote,
+    ChooseDirectoryDialog,
+    ChooseExecutableDialog,
+    ExportTelemetryLogs,
+  } from "../wailsjs/go/main/App";
+  import { EventsOn } from "../wailsjs/runtime/runtime";
+  import { config } from "../wailsjs/go/models";
+  import type { adb, desktop, protocol, sysbin } from "../wailsjs/go/models";
+  import type {
+    ConsoleEntry,
+    NetworkError,
+    ViewportMetrics,
+  } from "./lib/types";
+  import DropdownSelect from "./lib/components/DropdownSelect.svelte";
+  import ScreenshotAnnotator from "./lib/annotator/ScreenshotAnnotator.svelte";
+  import TopControlBar from "./lib/components/TopControlBar.svelte";
+  import MetadataStrip from "./lib/components/MetadataStrip.svelte";
+  import TelemetryWorkspace from "./lib/components/TelemetryWorkspace.svelte";
+  import BottomStatusBar from "./lib/components/BottomStatusBar.svelte";
+  import SettingsModal from "./lib/components/SettingsModal.svelte";
+  import CommunityDrawers from "./lib/components/CommunityDrawers.svelte";
+
+  // Sistem, Konfigurasi & Perangkat
+  let sysStatus = $state<sysbin.EnvironmentStatus | null>(null);
+  let appConfig = $state<config.AppConfig>(
+    new config.AppConfig({
+      customBrowsers: [],
+      defaultSaveDir: "",
+      defaultRecordingDir: "",
+      defaultScreenshotDir: "",
+      defaultLogDir: "",
+      defaultPreset: "standard_1080p30",
+      showcaseAlwaysOnTop: true,
+      lastSeenVersion: "",
+      votedFeatureIds: [],
+    }),
+  );
+  let storeInfo = $state<config.StoreInfo | null>(null);
+  let devices = $state<adb.MobileDevice[]>([]);
+  let browsers = $state<desktop.BrowserInfo[]>([]);
+  let activeTunnels = $state<adb.TunnelInfo[]>([]);
+  let detectedPorts = $state<number[]>([]);
+  let loadingDevices = $state(false);
+
+  // Modal & Drawer Fase 5
+  let showSettings = $state(false);
+  let showRoadmap = $state(false);
+  let showWhatsNew = $state(false);
+  let hasUnreadWhatsNew = $state(false);
+
+  // Sesi Inspeksi Aktif
+  let connectedLabel = $state<string>("");
+  let connectedURL = $state<string>("");
+  let connectedTabId = $state<string>("");
+  let connectingId = $state<string>("");
+  let metadata = $state<ViewportMetrics | null>(null);
+  let networkProfile = $state<string>("online");
+
+  // Showcase Mode (scrcpy) per serial
+  let showcaseActive = $state<Record<string, boolean>>({});
+  let showcaseAlwaysOnTop = $state<boolean>(true);
+
+  // Local Port & Domain Forwarder
+  let domainInput = $state<string>("https://customer-portal.test");
+  let customPortInput = $state<string>("8000");
+  let mobileOpenTarget = $state<"chrome" | "firefox" | "default" | "none">(
+    "chrome",
+  );
+  let forwardingBusy = $state<boolean>(false);
+
+  // Desktop Browser Launcher
+  let desktopStartURL = $state<string>("http://localhost:8000");
+  let launchingBrowserId = $state<string>("");
+
+  // Wireless ADB QR Pairing Modal
+  let pairingSession = $state<adb.PairingSession | null>(null);
+  let pairingStatus = $state<string>("");
+
+  // Telemetri Real-Time (Buffer hingga 5000 untuk Virtualized Scrolling)
+  let networkErrors = $state<NetworkError[]>([]);
+  let consoleLogs = $state<ConsoleEntry[]>([]);
+
+  // Screenshot & Modal Pratinjau
+  let capturing = $state(false);
+  let previewBase64 = $state<string | null>(null);
+  let annotatedBase64 = $state<string | null>(null);
+  let copySuccess = $state(false);
+  let savedPath = $state<string>("");
+
+  // Notifikasi
+  let statusMessage = $state<string>("");
+  let errorMessage = $state<string>("");
+
+  // Edit & Resend Failed Request
+  let selectedNetErr = $state<NetworkError | null>(null);
+  let replayMethod = $state<string>("POST");
+  let replayURL = $state<string>("");
+  let replayHeadersText = $state<string>("");
+  let replayBody = $state<string>("");
+  let replayMode = $state<"backend" | "browser">("backend");
+  let replayResult = $state<protocol.ReplayResponse | null>(null);
+  let replaying = $state(false);
+
+  // Live DOM & Attribute Inspector (Point-and-Click Picker)
+  let isPickingElement = $state<boolean>(false);
+  let pickedElement = $state<protocol.DOMElementState | null>(null);
+  let editInnerText = $state<string>("");
+  let editOuterHTML = $state<string>("");
+  let newAttrName = $state<string>("");
+  let newAttrValue = $state<string>("");
+  let domDiff = $state<protocol.DOMPatch | null>(null);
+
+  let restartingADB = $state<boolean>(false);
+
+  // Screen Recording (Smooth 15 FPS HTTP MJPEG Stream Preview)
+  const recordingPresets = [
+    { value: "standard_1080p30", label: "Standar HD 1080p 30fps (Default)" },
+    { value: "compact_720p30", label: "Compact 720p 30fps" },
+    { value: "compact_720p60", label: "Compact Smooth 720p 60fps" },
+    { value: "fullhd_1080p60", label: "Full HD Smooth 1080p 60fps" },
+  ] as const;
+
+  let previewVideoPath = $state<string | null>(null);
+  let previewStreamBase = $state<string>("");
+  let previewImgSrc = $state<string>("");
+  let videoDurationSec = $state<number>(0);
+  let currentSec = $state<number>(0);
+  let isPlayingPreview = $state<boolean>(false);
+  let videoSavedPath = $state<string>("");
+  let previewClockTimer: ReturnType<typeof setInterval> | null = null;
+
+  let recordingPreset = $state<string>("standard_1080p30");
+  let activeEncoderLabel = $state<string>("");
+  let isRecording = $state<boolean>(false);
+  let isStopping = $state<boolean>(false);
+  let recordingSeconds = $state<number>(0);
+  let recordingTimer: ReturnType<typeof setInterval> | null = null;
+
+  const openTargetOptions = [
+    { value: "chrome", label: "Chrome" },
+    { value: "firefox", label: "Firefox" },
+    { value: "default", label: "Browser Default" },
+    { value: "none", label: "Jangan Buka" },
+  ] as const;
+
+  function stopPreviewClock() {
+    isPlayingPreview = false;
+    if (previewClockTimer) {
+      clearInterval(previewClockTimer);
+      previewClockTimer = null;
+    }
+  }
+
+  function startPreviewPlayback(fromSec = currentSec) {
+    if (!previewStreamBase) return;
+    stopPreviewClock();
+    if (fromSec >= videoDurationSec - 0.1) {
+      fromSec = 0;
+    }
+    currentSec = fromSec;
+    isPlayingPreview = true;
+    previewImgSrc = `${previewStreamBase}/stream?start=${fromSec.toFixed(2)}&t=${Date.now()}`;
+
+    const startedWall = Date.now();
+    const baseOffset = fromSec;
+    previewClockTimer = setInterval(() => {
+      const elapsed = (Date.now() - startedWall) / 1000;
+      const next = baseOffset + elapsed;
+      if (next >= videoDurationSec) {
+        currentSec = videoDurationSec;
+        pausePreviewPlayback();
+      } else {
+        currentSec = next;
+      }
+    }, 100);
+  }
+
+  function pausePreviewPlayback() {
+    stopPreviewClock();
+    if (previewStreamBase) {
+      const safeAt = Math.min(currentSec, Math.max(0, videoDurationSec - 0.15));
+      previewImgSrc = `${previewStreamBase}/frame?at=${safeAt.toFixed(2)}&t=${Date.now()}`;
+    }
+  }
+
+  function togglePreviewPlayback() {
+    if (isPlayingPreview) {
+      pausePreviewPlayback();
+    } else {
+      startPreviewPlayback(currentSec);
+    }
+  }
+
+  async function handleStartRecord(mode: "desktop" | "mobile", serial = "") {
+    errorMessage = "";
+    try {
+      const st = await StartScreenRecording(mode, recordingPreset, serial);
+      isRecording = true;
+      activeEncoderLabel = st.encoderLabel;
+      recordingSeconds = 0;
+      if (recordingTimer) clearInterval(recordingTimer);
+      recordingTimer = setInterval(() => {
+        recordingSeconds += 1;
+      }, 1000);
+    } catch (err: any) {
+      errorMessage = `Gagal mulai merekam: ${err}`;
+    }
+  }
+
+  function closeVideoPreview() {
+    stopPreviewClock();
+    previewImgSrc = "";
+    previewStreamBase = "";
+    previewVideoPath = null;
+    currentSec = 0;
+    videoSavedPath = "";
+  }
+
+  async function handleStopRecord() {
+    if (isStopping) return;
+    isStopping = true;
+    if (recordingTimer) {
+      clearInterval(recordingTimer);
+      recordingTimer = null;
+    }
+    try {
+      const out = await StopScreenRecording();
+      isRecording = false;
+      if (out) {
+        videoSavedPath = "";
+        previewVideoPath = out;
+        const prev = await GetVideoPreview(out);
+        videoDurationSec = prev.durationSec || 1;
+        previewStreamBase = prev.streamURL.replace(/\/stream$/, "");
+        currentSec = 0;
+        startPreviewPlayback(0);
+      }
+    } catch (err: any) {
+      isRecording = false;
+      errorMessage = `Gagal menghentikan rekaman: ${err}`;
+    } finally {
+      isStopping = false;
+    }
+  }
+
+  async function handleSaveRecording() {
+    if (!previewVideoPath) return;
+    errorMessage = "";
+    try {
+      const saved = await SaveRecordingFile(previewVideoPath);
+      if (saved) {
+        videoSavedPath = saved;
+      }
+    } catch (err: any) {
+      errorMessage = String(err);
+    }
+  }
+
+  async function handleRestartADB() {
+    restartingADB = true;
+    errorMessage = "";
+    statusMessage = "";
+    try {
+      const devs = await RestartADBServer();
+      devices = devs ?? [];
+      activeTunnels = await GetActiveTunnels();
+      statusMessage =
+        "ADB server berhasil di-restart. Periksa layar ponsel Anda jika muncul dialog izin USB Debugging.";
+    } catch (err: any) {
+      errorMessage = `Gagal restart ADB: ${err}`;
+    } finally {
+      restartingADB = false;
+    }
+  }
+
+  async function refreshAll(isInitial = false) {
+    loadingDevices = true;
+    errorMessage = "";
+    try {
+      const [sys, devs, brs, ports, tunnels, enc, cfg, info] =
+        await Promise.all([
+          GetSystemStatus(),
+          GetMobileDevices(),
+          GetDesktopBrowsers(),
+          ScanLocalDevPorts(),
+          GetActiveTunnels(),
+          GetActiveEncoder().catch(() => null),
+          GetAppConfig(),
+          GetConfigStoreInfo(),
+        ]);
+      sysStatus = sys;
+      devices = devs ?? [];
+      browsers = brs ?? [];
+      detectedPorts = ports ?? [];
+      activeTunnels = tunnels ?? [];
+      appConfig = cfg;
+      storeInfo = info;
+
+      if (isInitial) {
+        recordingPreset = cfg.defaultPreset || "standard_1080p30";
+        showcaseAlwaysOnTop = cfg.showcaseAlwaysOnTop ?? true;
+        if (info?.showWhatsNew) {
+          hasUnreadWhatsNew = true;
+          showWhatsNew = true;
+        }
+      }
+
+      if (enc && enc.label) {
+        activeEncoderLabel = enc.label;
+      } else if (!activeEncoderLabel) {
+        activeEncoderLabel = "Software (libx264 veryfast)";
+      }
+    } catch (err: any) {
+      errorMessage = String(err);
+    } finally {
+      loadingDevices = false;
+    }
+  }
+
+  function resetTelemetry() {
+    networkErrors = [];
+    consoleLogs = [];
+    metadata = null;
+    networkProfile = "online";
+    isPickingElement = false;
+    pickedElement = null;
+    editInnerText = "";
+    editOuterHTML = "";
+    newAttrName = "";
+    newAttrValue = "";
+    domDiff = null;
+  }
+
+  async function handleConnectMobileTab(serial: string, tab: adb.BrowserTab) {
+    connectingId = tab.id;
+    errorMessage = "";
+    statusMessage = "";
+    try {
+      await ConnectMobileTab(serial, tab);
+      resetTelemetry();
+      connectedTabId = tab.id;
+      connectedLabel = `${tab.title || "Untitled"} (${tab.browser})`;
+      connectedURL = tab.url;
+      statusMessage = `Terhubung ke tab mobile: ${tab.title || tab.url}`;
+    } catch (err: any) {
+      errorMessage = `Gagal terhubung ke tab: ${err}`;
+    } finally {
+      connectingId = "";
+    }
+  }
+
+  async function handleLaunchDesktop(br: desktop.BrowserInfo) {
+    launchingBrowserId = br.id;
+    errorMessage = "";
+    statusMessage = "";
+    try {
+      const target = await LaunchDesktopSession(br, desktopStartURL);
+      resetTelemetry();
+      connectedTabId = target.id;
+      connectedLabel = `${br.name} (Isolated)`;
+      connectedURL = target.url;
+      statusMessage = `${br.name} diluncurkan dalam profil terisolasi.`;
+    } catch (err: any) {
+      errorMessage = `Gagal meluncurkan ${br.name}: ${err}`;
+    } finally {
+      launchingBrowserId = "";
+    }
+  }
+
+  async function handleDisconnect() {
+    try {
+      await DisconnectSession();
+    } finally {
+      connectedTabId = "";
+      connectedLabel = "";
+      connectedURL = "";
+      resetTelemetry();
+      statusMessage = "Sesi inspeksi diputus.";
+    }
+  }
+
+  async function toggleShowcase(dev: adb.MobileDevice) {
+    const isRunning = !!showcaseActive[dev.serial];
+    errorMessage = "";
+    try {
+      if (isRunning) {
+        await StopShowcaseMode(dev.serial);
+        showcaseActive = { ...showcaseActive, [dev.serial]: false };
+      } else {
+        await StartShowcaseMode({
+          serial: dev.serial,
+          deviceModel: dev.model,
+          alwaysOnTop: showcaseAlwaysOnTop,
+          maxSize: 1024,
+          bitRate: "8M",
+          stayAwake: true,
+        });
+        showcaseActive = { ...showcaseActive, [dev.serial]: true };
+      }
+    } catch (err: any) {
+      errorMessage = `Showcase Mode error: ${err}`;
+    }
+  }
+
+  async function handleForwardPort(serial: string, port: number) {
+    if (!port || port <= 0) return;
+    forwardingBusy = true;
+    errorMessage = "";
+    try {
+      const info = await ForwardLocalPort(serial, port, mobileOpenTarget);
+      activeTunnels = await GetActiveTunnels();
+      statusMessage = `Port localhost:${port} diteruskan -> ${info.mobileUrl}`;
+      if (mobileOpenTarget !== "none") {
+        setTimeout(() => refreshAll(false), 1200);
+      }
+    } catch (err: any) {
+      errorMessage = String(err);
+    } finally {
+      forwardingBusy = false;
+    }
+  }
+
+  async function handleForwardDomain(serial: string) {
+    if (!domainInput.trim()) return;
+    forwardingBusy = true;
+    errorMessage = "";
+    try {
+      const info = await ForwardLocalDomain(
+        serial,
+        domainInput.trim(),
+        mobileOpenTarget,
+      );
+      activeTunnels = await GetActiveTunnels();
+      statusMessage = `Domain Bridge aktif: ${info.targetUrl} -> ${info.mobileUrl}`;
+      if (mobileOpenTarget !== "none") {
+        setTimeout(() => refreshAll(false), 1200);
+      }
+    } catch (err: any) {
+      errorMessage = String(err);
+    } finally {
+      forwardingBusy = false;
+    }
+  }
+
+  async function handleStopTunnel(id: string) {
+    await StopTunnel(id);
+    activeTunnels = await GetActiveTunnels();
+  }
+
+  async function handleOpenWirelessQR() {
+    errorMessage = "";
+    pairingStatus =
+      "Menunggu pemindaian QR dari Developer Options > Wireless debugging...";
+    try {
+      pairingSession = await StartWirelessPairing();
+    } catch (err: any) {
+      errorMessage = String(err);
+    }
+  }
+
+  async function handleCloseWirelessQR() {
+    await StopWirelessPairing();
+    pairingSession = null;
+    pairingStatus = "";
+  }
+
+  async function handleNetworkChange(profile: string) {
+    networkProfile = profile;
+    try {
+      await SetNetworkCondition(profile);
+    } catch (err: any) {
+      errorMessage = String(err);
+    }
+  }
+
+  async function handleClearSiteData() {
+    errorMessage = "";
+    try {
+      await ClearSiteData();
+      statusMessage =
+        "Cookies, LocalStorage, dan Cache situs aktif berhasil dibersihkan.";
+    } catch (err: any) {
+      errorMessage = String(err);
+    }
+  }
+
+  async function handleTakeScreenshot() {
+    if (!connectedLabel) return;
+    capturing = true;
+    errorMessage = "";
+    copySuccess = false;
+    savedPath = "";
+    try {
+      const raw = await CaptureScreenshot();
+      previewBase64 = raw;
+      annotatedBase64 = raw;
+    } catch (err: any) {
+      errorMessage = `Gagal mengambil screenshot: ${err}`;
+    } finally {
+      capturing = false;
+    }
+  }
+
+  async function handleCopyClipboard() {
+    const targetImg = annotatedBase64 || previewBase64;
+    if (!targetImg) return;
+    errorMessage = "";
+    try {
+      await CopyScreenshotToClipboard(targetImg);
+      copySuccess = true;
+      setTimeout(() => (copySuccess = false), 2500);
+    } catch (err: any) {
+      errorMessage = String(err);
+    }
+  }
+
+  async function handleSaveFile() {
+    const targetImg = annotatedBase64 || previewBase64;
+    if (!targetImg) return;
+    errorMessage = "";
+    try {
+      const path = await SaveScreenshot(targetImg);
+      if (path) savedPath = path;
+    } catch (err: any) {
+      errorMessage = String(err);
+    }
+  }
+
+  function openReplayDrawer(err: NetworkError) {
+    selectedNetErr = err;
+    replayMethod = err.method || "POST";
+    replayURL = err.url;
+    replayHeadersText = JSON.stringify(err.requestHeaders ?? {}, null, 2);
+    replayBody = err.requestPayload || "";
+    replayResult = null;
+  }
+
+  async function handleRunReplay() {
+    if (!replayURL.trim()) return;
+    replaying = true;
+    errorMessage = "";
+    try {
+      let parsedHeaders: Record<string, string> = {};
+      if (replayHeadersText.trim()) {
+        parsedHeaders = JSON.parse(replayHeadersText);
+      }
+      replayResult = await ReplayFailedRequest({
+        method: replayMethod,
+        url: replayURL.trim(),
+        queryParams: {},
+        headers: parsedHeaders,
+        body: replayBody,
+        mode: replayMode,
+      });
+    } catch (err: any) {
+      errorMessage = `Replay error: ${err}`;
+    } finally {
+      replaying = false;
+    }
+  }
+
+  // Handler Konfigurasi & Komunitas (Fase 5)
+  async function handleSaveSettings(updated: config.AppConfig) {
+    errorMessage = "";
+    try {
+      appConfig = await SaveAppConfig(updated);
+      browsers = await GetDesktopBrowsers();
+      statusMessage = "Pengaturan TraceSnap berhasil disimpan ke config.json.";
+    } catch (err: any) {
+      errorMessage = `Gagal menyimpan konfigurasi: ${err}`;
+    }
+  }
+
+  async function handleEnablePortableMode() {
+    errorMessage = "";
+    try {
+      storeInfo = await EnablePortableMode();
+      appConfig = await GetAppConfig();
+      statusMessage =
+        "Mode Portable diaktifkan. Seluruh data disimpan di folder ./data/.";
+    } catch (err: any) {
+      errorMessage = `Gagal mengaktifkan Mode Portable: ${err}`;
+    }
+  }
+
+  async function handleDisablePortableMode() {
+    errorMessage = "";
+    try {
+      storeInfo = await DisablePortableMode();
+      appConfig = await GetAppConfig();
+      statusMessage =
+        "Mode Portable dinonaktifkan. Konfigurasi dikembalikan ke direktori standar OS.";
+    } catch (err: any) {
+      errorMessage = `Gagal menonaktifkan Mode Portable: ${err}`;
+    }
+  }
+
+  async function handleCloseWhatsNew() {
+    showWhatsNew = false;
+    hasUnreadWhatsNew = false;
+    try {
+      await MarkWhatsNewSeen();
+    } catch {
+      // Abaikan error penyimpanan versi
+    }
+  }
+
+  async function handleToggleRoadmapVote(featureId: string) {
+    try {
+      const updatedVotes = await ToggleRoadmapVote(featureId);
+      appConfig = { ...appConfig, votedFeatureIds: updatedVotes };
+    } catch (err: any) {
+      errorMessage = String(err);
+    }
+  }
+
+  async function handleExportLogs() {
+    errorMessage = "";
+    try {
+      const payload = JSON.stringify(
+        {
+          exportedAt: new Date().toISOString(),
+          session: {
+            label: connectedLabel,
+            url: connectedURL,
+            viewport: metadata,
+            networkProfile,
+          },
+          domDiff,
+          networkErrors,
+          consoleLogs,
+        },
+        null,
+        2,
+      );
+      const saved = await ExportTelemetryLogs(payload);
+      if (saved) {
+        statusMessage = `Bundle telemetri berhasil diekspor ke: ${saved}`;
+      }
+    } catch (err: any) {
+      errorMessage = `Gagal ekspor log: ${err}`;
+    }
+  }
+
+  function isWebTab(url: string): boolean {
+    return url.startsWith("http://") || url.startsWith("https://");
+  }
+
+  onMount(() => {
+    refreshAll(true);
+
+    const offConsole = EventsOn("telemetry:console", (entry: ConsoleEntry) => {
+      consoleLogs = [entry, ...consoleLogs].slice(0, 5000);
+    });
+
+    const offNetErr = EventsOn(
+      "telemetry:network_error",
+      (netErr: NetworkError) => {
+        networkErrors = [netErr, ...networkErrors].slice(0, 5000);
+      },
+    );
+
+    const offMeta = EventsOn("telemetry:metadata", (meta: ViewportMetrics) => {
+      metadata = meta;
+    });
+
+    const offDisconnect = EventsOn(
+      "telemetry:disconnected",
+      (reason: string) => {
+        connectedTabId = "";
+        connectedLabel = "";
+        connectedURL = "";
+        resetTelemetry();
+        errorMessage = `Sesi terputus: ${reason}`;
+      },
+    );
+
+    const offShowcaseClosed = EventsOn("showcase:closed", (serial: string) => {
+      showcaseActive = { ...showcaseActive, [serial]: false };
+    });
+
+    const offPaired = EventsOn("adb:paired", (endpoint: string) => {
+      pairingSession = null;
+      pairingStatus = "";
+      statusMessage = `Wireless ADB terhubung ke ${endpoint}`;
+      refreshAll(false);
+    });
+
+    const offPairErr = EventsOn("adb:pairing_error", (msg: string) => {
+      pairingStatus = `Gagal pairing: ${msg}`;
+    });
+
+    const offDomPicked = EventsOn(
+      "dom:element_picked",
+      async (el: protocol.DOMElementState) => {
+        isPickingElement = false;
+        pickedElement = el;
+        editInnerText = el.innerText;
+        editOuterHTML = el.outerHtml;
+        domDiff = await GetDOMDiff();
+      },
+    );
+
+    const offDomPickerErr = EventsOn("dom:picker_error", (msg: string) => {
+      isPickingElement = false;
+      if (msg !== "cancelled") errorMessage = msg;
+    });
+
+    return () => {
+      stopPreviewClock();
+      offConsole();
+      offNetErr();
+      offMeta();
+      offDisconnect();
+      offShowcaseClosed();
+      offPaired();
+      offPairErr();
+      offDomPicked();
+      offDomPickerErr();
+    };
+  });
+</script>
+
+<main
+  class="min-h-screen bg-slate-950 text-slate-100 flex flex-col select-none text-sm"
+>
+  <!-- ZONA A: Top Control Bar -->
+  <TopControlBar
+    appVersion={storeInfo?.appVersion ?? "0.1.0"}
+    {isRecording}
+    {isStopping}
+    {recordingSeconds}
+    {recordingPreset}
+    {recordingPresets}
+    {connectedLabel}
+    {devices}
+    {capturing}
+    {loadingDevices}
+    {hasUnreadWhatsNew}
+    onPresetChange={(val) => {
+      recordingPreset = val;
+    }}
+    onStartRecord={handleStartRecord}
+    onStopRecord={handleStopRecord}
+    onTakeScreenshot={handleTakeScreenshot}
+    onDisconnect={handleDisconnect}
+    onRefresh={() => refreshAll(false)}
+    onOpenWirelessQR={handleOpenWirelessQR}
+    onOpenSettings={() => (showSettings = true)}
+    onOpenRoadmap={() => (showRoadmap = true)}
+    onOpenWhatsNew={() => (showWhatsNew = true)}
+  />
+
+  <!-- ZONA B: Active Session & Metadata Strip -->
+  <MetadataStrip
+    {connectedLabel}
+    {connectedURL}
+    {metadata}
+    {networkProfile}
+    {statusMessage}
+    onNetworkChange={(val) => void handleNetworkChange(val)}
+    onClearSiteData={handleClearSiteData}
+  />
+
+  {#if errorMessage}
+    <div
+      class="mx-4 mt-3 bg-rose-950/60 border border-rose-800 rounded-lg px-3.5 py-2 text-xs text-rose-200 flex items-center justify-between"
+    >
+      <span>{errorMessage}</span>
+      <button
+        onclick={() => (errorMessage = "")}
+        class="text-rose-400 hover:text-white ml-3 cursor-pointer"
+      >
+        ✕
+      </button>
+    </div>
+  {/if}
+
+  <!-- Main Workspace -->
+  <div class="p-4 flex-1 flex flex-col gap-4 overflow-y-auto">
+    <!-- Device & Browser Grid -->
+    <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+      <!-- KOLOM KIRI: Mobile Devices (ADB) + Showcase + Local Tunnel -->
+      <section
+        class="bg-slate-900/80 border border-slate-800 rounded-xl p-4 flex flex-col gap-3"
+      >
+        <div class="flex items-center justify-between">
+          <h2
+            class="text-xs font-semibold tracking-wider uppercase text-slate-400"
+          >
+            Mobile Devices (ADB)
+          </h2>
+          <label
+            class="flex items-center gap-1.5 text-[11px] text-slate-400 cursor-pointer"
+          >
+            <input
+              type="checkbox"
+              bind:checked={showcaseAlwaysOnTop}
+              class="accent-sky-500"
+            />
+            <span>Showcase Always-on-Top</span>
+          </label>
+        </div>
+
+        {#if devices.length === 0}
+          <div
+            class="text-xs text-slate-400 p-4 border border-dashed border-slate-800 rounded-lg flex flex-col gap-2.5"
+          >
+            <div class="font-semibold text-slate-200">
+              Belum ada perangkat Android terdeteksi
+            </div>
+            <ol class="list-decimal list-inside space-y-1 text-slate-400">
+              <li>
+                Buka <span class="text-slate-200">
+                  Settings &gt; About Phone
+                </span>
+                lalu ketuk <span class="text-slate-200">Build Number</span> 7x.
+              </li>
+              <li>
+                Masuk ke <span class="text-slate-200">Developer Options</span>
+                dan aktifkan <span class="text-slate-200">USB Debugging</span>
+                (atau gunakan tombol
+                <span class="text-sky-400">Wireless QR</span> di atas).
+              </li>
+              <li>
+                Hubungkan kabel USB lalu ketuk <span class="text-slate-200">
+                  Allow
+                </span> pada popup izin di layar HP.
+              </li>
+            </ol>
+            <div
+              class="flex items-center justify-between pt-2 border-t border-slate-800/80 text-[11px] text-slate-500"
+            >
+              <span> Tanpa HP? Browser Desktop di kanan tetap berfungsi. </span>
+              <button
+                onclick={handleRestartADB}
+                disabled={restartingADB}
+                class="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 cursor-pointer shrink-0"
+              >
+                {restartingADB ? "Restarting..." : "Restart ADB Server"}
+              </button>
+            </div>
+          </div>
+        {:else}
+          {#each devices as dev}
+            <div
+              class="bg-slate-950/80 border border-slate-800 rounded-lg p-3 flex flex-col gap-3"
+            >
+              <!-- Device Header + Showcase Toggle -->
+              <div
+                class="flex items-center justify-between gap-2 pb-2 border-b border-slate-800/80"
+              >
+                <div>
+                  <div class="font-semibold text-sm text-slate-100">
+                    {dev.model || dev.serial}
+                    <span
+                      class="font-normal text-xs ml-1 {dev.state === 'device'
+                        ? 'text-emerald-400'
+                        : 'text-amber-400'}"
+                    >
+                      ({dev.state})
+                    </span>
+                  </div>
+                  <div class="text-[11px] text-slate-500">
+                    {dev.androidVersion
+                      ? `Android ${dev.androidVersion} • `
+                      : ""}{dev.serial}
+                  </div>
+                </div>
+
+                {#if dev.state === "device"}
+                  <button
+                    onclick={() => toggleShowcase(dev)}
+                    class="px-3 py-1.5 rounded-lg text-xs font-medium border transition cursor-pointer {showcaseActive[
+                      dev.serial
+                    ]
+                      ? 'bg-amber-500/20 text-amber-300 border-amber-500/50 hover:bg-amber-500/30'
+                      : 'bg-slate-900 hover:bg-slate-800 text-sky-300 border-slate-700'}"
+                  >
+                    {showcaseActive[dev.serial]
+                      ? "Stop Showcase"
+                      : "Showcase Mirror"}
+                  </button>
+                {/if}
+              </div>
+
+              <!-- Banner Peringatan Jika Status Unauthorized / Offline -->
+              {#if dev.state === "unauthorized"}
+                <div
+                  class="bg-amber-950/40 border border-amber-700/60 rounded-lg p-3 flex flex-col gap-2 text-xs"
+                >
+                  <div class="font-semibold text-amber-300">
+                    Izin USB Debugging Belum Diberikan (Unauthorized)
+                  </div>
+                  <p class="text-amber-200/80 leading-relaxed">
+                    Buka kunci layar ponsel Anda dan ketuk <strong>
+                      Allow
+                    </strong>
+                    pada dialog <em>Allow USB debugging</em>. Jika dialog tidak
+                    muncul di layar HP, klik tombol di bawah untuk me-restart
+                    daemon ADB.
+                  </p>
+                  <div class="flex items-center gap-2 pt-1">
+                    <button
+                      onclick={handleRestartADB}
+                      disabled={restartingADB}
+                      class="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 font-semibold transition cursor-pointer"
+                    >
+                      {restartingADB
+                        ? "Merestart ADB..."
+                        : "Restart ADB & Minta Ulang Popup"}
+                    </button>
+                    <button
+                      onclick={() => refreshAll(false)}
+                      disabled={loadingDevices}
+                      class="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-slate-200 border border-slate-700 transition cursor-pointer"
+                    >
+                      Cek Ulang Status
+                    </button>
+                  </div>
+                </div>
+              {:else if dev.state !== "device"}
+                <div
+                  class="bg-slate-900/90 border border-slate-800 rounded-lg p-2.5 flex items-center justify-between gap-2 text-xs text-slate-400"
+                >
+                  <span>
+                    Status perangkat: <strong class="text-slate-200">
+                      {dev.state}
+                    </strong>. Coba cabut-pasang kabel USB atau restart ADB.
+                  </span>
+                  <button
+                    onclick={handleRestartADB}
+                    disabled={restartingADB}
+                    class="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 cursor-pointer shrink-0"
+                  >
+                    Restart ADB
+                  </button>
+                </div>
+              {/if}
+
+              <!-- Local Port & .test Domain Forwarder -->
+              {#if dev.state === "device"}
+                <div
+                  class="bg-slate-900/70 border border-slate-800/90 rounded-lg p-2.5 flex flex-col gap-2"
+                >
+                  <div class="flex items-center justify-between">
+                    <span
+                      class="text-[11px] font-semibold uppercase tracking-wide text-slate-400"
+                    >
+                      Buka Web Lokal Laptop di HP
+                    </span>
+                    <div
+                      class="flex items-center gap-1.5 text-[11px] text-slate-400"
+                    >
+                      <span>Buka di HP:</span>
+                      <DropdownSelect
+                        value={mobileOpenTarget}
+                        options={openTargetOptions}
+                        onchange={(val: string) => {
+                          mobileOpenTarget = val as
+                            | "chrome"
+                            | "firefox"
+                            | "default"
+                            | "none";
+                        }}
+                        ariaLabel="Pilih target browser HP"
+                      />
+                    </div>
+                  </div>
+
+                  <!-- Detected Dev Ports -->
+                  <div class="flex flex-wrap items-center gap-1.5">
+                    {#each detectedPorts as p}
+                      <button
+                        onclick={() => handleForwardPort(dev.serial, p)}
+                        disabled={forwardingBusy}
+                        class="px-2 py-0.5 rounded text-[11px] font-mono bg-sky-500/15 hover:bg-sky-500 text-sky-300 hover:text-slate-950 border border-sky-500/30 transition cursor-pointer"
+                      >
+                        :{p} ↗
+                      </button>
+                    {/each}
+
+                    <div class="flex items-center gap-1 ml-auto">
+                      <input
+                        type="number"
+                        bind:value={customPortInput}
+                        placeholder="8000"
+                        class="w-16 bg-slate-950 border border-slate-700 rounded px-2 py-0.5 text-xs font-mono text-slate-200 focus:outline-none focus:border-sky-500"
+                      />
+                      <button
+                        onclick={() =>
+                          handleForwardPort(
+                            dev.serial,
+                            Number(customPortInput),
+                          )}
+                        disabled={forwardingBusy}
+                        class="px-2 py-0.5 rounded text-[11px] bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 cursor-pointer"
+                      >
+                        Forward Port
+                      </button>
+                    </div>
+                  </div>
+
+                  <!-- Virtual Host Domain Bridge (.test / Herd / Valet) -->
+                  <div class="flex items-center gap-1.5">
+                    <input
+                      type="text"
+                      bind:value={domainInput}
+                      placeholder="https://customerportal.test"
+                      class="flex-1 bg-slate-950 border border-slate-700 rounded px-2.5 py-1 text-xs font-mono text-slate-200 focus:outline-none focus:border-sky-500"
+                    />
+                    <button
+                      onclick={() => handleForwardDomain(dev.serial)}
+                      disabled={forwardingBusy}
+                      class="px-2.5 py-1 rounded text-xs font-medium bg-indigo-500/20 hover:bg-indigo-500 text-indigo-300 hover:text-white border border-indigo-500/40 transition cursor-pointer shrink-0"
+                    >
+                      Bridge Domain
+                    </button>
+                  </div>
+
+                  <!-- Active Tunnels List -->
+                  {#if activeTunnels.filter((t) => t.serial === dev.serial).length > 0}
+                    <div
+                      class="flex flex-wrap gap-1.5 pt-1 border-t border-slate-800/80"
+                    >
+                      {#each activeTunnels.filter((t) => t.serial === dev.serial) as tun}
+                        <span
+                          class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-emerald-950/60 border border-emerald-800/70 text-[11px] text-emerald-300 font-mono"
+                        >
+                          {tun.targetUrl} → :{tun.localPort}
+                          <button
+                            onclick={() => handleStopTunnel(tun.id)}
+                            class="text-emerald-400 hover:text-rose-300 cursor-pointer"
+                            title="Hentikan tunnel"
+                          >
+                            ✕
+                          </button>
+                        </span>
+                      {/each}
+                    </div>
+                  {/if}
+                </div>
+              {/if}
+
+              <!-- Open Browser Tabs List -->
+              {#if !dev.tabs || dev.tabs.length === 0}
+                <p class="text-xs text-slate-500 text-center py-2">
+                  Buka tab di Chrome / Firefox HP lalu klik Refresh.
+                </p>
+              {:else}
+                <div
+                  class="flex flex-col gap-1.5 max-h-56 overflow-y-auto pr-1"
+                >
+                  {#each dev.tabs as tab}
+                    {@const isConnected = connectedTabId === tab.id}
+                    {@const isConnecting = connectingId === tab.id}
+                    {@const canConnect =
+                      isWebTab(tab.url) || tab.engine === "gecko"}
+                    <div
+                      class="flex items-center justify-between gap-2 px-3 py-1.5 rounded-md border text-xs transition {isConnected
+                        ? 'bg-emerald-950/35 border-emerald-700/70'
+                        : 'bg-slate-900/90 border-slate-800 hover:border-slate-700'}"
+                    >
+                      <div class="min-w-0 flex-1">
+                        <div class="truncate font-medium text-slate-200">
+                          {tab.title || "Untitled Tab"}
+                        </div>
+                        <div class="truncate text-[11px] text-slate-500">
+                          {tab.url}
+                        </div>
+                      </div>
+
+                      <div class="flex items-center gap-2 shrink-0">
+                        <span class="text-[11px] text-sky-400 hidden sm:inline">
+                          {tab.browser}
+                        </span>
+                        {#if isConnected}
+                          <span
+                            class="px-2 py-0.5 rounded bg-emerald-600/20 text-emerald-300 border border-emerald-600/40 font-medium"
+                          >
+                            Active
+                          </span>
+                        {:else}
+                          <button
+                            onclick={() =>
+                              handleConnectMobileTab(dev.serial, tab)}
+                            disabled={isConnecting || !canConnect}
+                            class="px-2.5 py-0.5 rounded font-medium transition cursor-pointer {canConnect
+                              ? 'bg-sky-500/20 hover:bg-sky-500 text-sky-300 hover:text-slate-950 border border-sky-500/40'
+                              : 'bg-slate-800/50 text-slate-600 border border-slate-800 cursor-not-allowed'}"
+                          >
+                            {isConnecting ? "..." : "Connect"}
+                          </button>
+                        {/if}
+                      </div>
+                    </div>
+                  {/each}
+                </div>
+              {/if}
+            </div>
+          {/each}
+        {/if}
+      </section>
+
+      <!-- KOLOM KANAN: Desktop Browsers (Isolated Launcher) -->
+      <section
+        class="bg-slate-900/80 border border-slate-800 rounded-xl p-4 flex flex-col gap-3"
+      >
+        <div class="flex items-center justify-between">
+          <h2
+            class="text-xs font-semibold tracking-wider uppercase text-slate-400"
+          >
+            Desktop Browsers (Isolated Profile)
+          </h2>
+        </div>
+
+        <div class="flex items-center gap-2">
+          <input
+            type="text"
+            bind:value={desktopStartURL}
+            placeholder="http://localhost:8000"
+            class="flex-1 bg-slate-950 border border-slate-700 rounded-lg px-3 py-1.5 text-xs font-mono text-slate-200 focus:outline-none focus:border-sky-500"
+          />
+          <span class="text-[11px] text-slate-500 shrink-0">Target URL</span>
+        </div>
+
+        <div class="flex flex-col gap-2">
+          {#each browsers as br}
+            {@const isLaunching = launchingBrowserId === br.id}
+            <div
+              class="flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-lg bg-slate-950/80 border border-slate-800 text-xs"
+            >
+              <div class="min-w-0">
+                <div class="flex items-center gap-2">
+                  <span class="font-semibold text-sm text-slate-200">
+                    {br.name}
+                  </span>
+                  {#if br.isBeta}
+                    <span
+                      class="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/40"
+                    >
+                      Beta
+                    </span>
+                  {/if}
+                </div>
+                <div
+                  class="text-[11px] text-slate-500 font-mono truncate mt-0.5"
+                >
+                  {br.path}
+                </div>
+              </div>
+
+              <button
+                onclick={() => handleLaunchDesktop(br)}
+                disabled={isLaunching}
+                class="px-3 py-1.5 rounded-lg font-medium bg-sky-500/20 hover:bg-sky-500 text-sky-300 hover:text-slate-950 border border-sky-500/40 transition cursor-pointer shrink-0"
+              >
+                {isLaunching ? "Launching..." : "Launch & Inspect"}
+              </button>
+            </div>
+          {/each}
+        </div>
+      </section>
+    </div>
+
+    <!-- ZONA C: Real-Time Telemetry Workspace (4 Tab + Virtualized Scrolling) -->
+    <TelemetryWorkspace
+      {connectedLabel}
+      {connectedURL}
+      {metadata}
+      {networkProfile}
+      {networkErrors}
+      {consoleLogs}
+      {isPickingElement}
+      {pickedElement}
+      bind:editInnerText
+      bind:editOuterHTML
+      bind:newAttrName
+      bind:newAttrValue
+      {domDiff}
+      onOpenReplayDrawer={openReplayDrawer}
+      onStartDOMPicker={async () => {
+        errorMessage = "";
+        try {
+          await StartDOMPicker();
+          isPickingElement = true;
+        } catch (err: any) {
+          errorMessage = String(err);
+        }
+      }}
+      onCancelDOMPicker={async () => {
+        await CancelDOMPicker();
+        isPickingElement = false;
+      }}
+      onResetDOMElement={async () => {
+        errorMessage = "";
+        try {
+          const res = await ResetDOMElement();
+          pickedElement = res;
+          editInnerText = res.innerText;
+          editOuterHTML = res.outerHtml;
+          domDiff = await GetDOMDiff();
+        } catch (err: any) {
+          errorMessage = String(err);
+        }
+      }}
+      onUpdateDOMText={async (text) => {
+        const res = await UpdateDOMText(text);
+        pickedElement = res;
+        editOuterHTML = res.outerHtml;
+        domDiff = await GetDOMDiff();
+      }}
+      onUpdateDOMAttribute={async (key, val) => {
+        const res = await UpdateDOMAttribute(key, val);
+        pickedElement = res;
+        editOuterHTML = res.outerHtml;
+        domDiff = await GetDOMDiff();
+      }}
+      onRemoveDOMAttribute={async (key) => {
+        const res = await RemoveDOMAttribute(key);
+        pickedElement = res;
+        editOuterHTML = res.outerHtml;
+        domDiff = await GetDOMDiff();
+      }}
+      onUpdateDOMHTML={async (html) => {
+        const res = await UpdateDOMHTML(html);
+        pickedElement = res;
+        editInnerText = res.innerText;
+        domDiff = await GetDOMDiff();
+      }}
+      onClearTelemetry={() => {
+        networkErrors = [];
+        consoleLogs = [];
+      }}
+      onExportLogs={handleExportLogs}
+    />
+  </div>
+
+  <!-- ZONA D: Slim Bottom Status Bar -->
+  <BottomStatusBar
+    {sysStatus}
+    {activeEncoderLabel}
+    {storeInfo}
+    onOpenSettings={() => (showSettings = true)}
+  />
+</main>
+
+<!-- Settings Modal (Custom Browser Path, Default Save Dir, Portable Mode) -->
+<SettingsModal
+  open={showSettings}
+  cfg={appConfig}
+  {storeInfo}
+  onClose={() => (showSettings = false)}
+  onSave={handleSaveSettings}
+  onChooseDir={ChooseDirectoryDialog}
+  onChooseExe={ChooseExecutableDialog}
+  onEnablePortable={handleEnablePortableMode}
+  onDisablePortable={handleDisablePortableMode}
+/>
+
+<!-- Community Drawers (Roadmap Voting & What's New) -->
+<CommunityDrawers
+  {showRoadmap}
+  {showWhatsNew}
+  appVersion={storeInfo?.appVersion ?? "0.1.0"}
+  votedIds={appConfig.votedFeatureIds ?? []}
+  onCloseRoadmap={() => (showRoadmap = false)}
+  onCloseWhatsNew={handleCloseWhatsNew}
+  onToggleVote={handleToggleRoadmapVote}
+/>
+
+<!-- Edit & Resend Request Modal -->
+{#if selectedNetErr}
+  <div
+    class="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-4"
+  >
+    <div
+      class="bg-slate-900 border border-slate-700 rounded-xl max-w-2xl w-full max-h-[90vh] flex flex-col shadow-2xl overflow-hidden"
+    >
+      <div
+        class="flex items-center justify-between px-4 py-3 border-b border-slate-800"
+      >
+        <h3 class="text-sm font-semibold text-slate-100">
+          Edit & Resend Request
+        </h3>
+        <button
+          onclick={() => (selectedNetErr = null)}
+          class="text-slate-400 hover:text-white cursor-pointer"
+        >
+          ✕
+        </button>
+      </div>
+
+      <div class="p-4 flex-1 overflow-y-auto flex flex-col gap-3 text-xs">
+        <div class="flex items-center gap-2">
+          <input
+            type="text"
+            bind:value={replayMethod}
+            class="w-20 bg-slate-950 border border-slate-700 rounded px-2.5 py-1.5 font-mono font-bold text-amber-300 uppercase"
+          />
+          <input
+            type="text"
+            bind:value={replayURL}
+            class="flex-1 bg-slate-950 border border-slate-700 rounded px-2.5 py-1.5 font-mono text-slate-100"
+          />
+        </div>
+
+        <div class="flex items-center gap-4 text-slate-300">
+          <label class="flex items-center gap-1.5 cursor-pointer">
+            <input
+              type="radio"
+              bind:group={replayMode}
+              value="backend"
+              class="accent-sky-500"
+            />
+            <span>Send via Backend (No CORS)</span>
+          </label>
+          <label class="flex items-center gap-1.5 cursor-pointer">
+            <input
+              type="radio"
+              bind:group={replayMode}
+              value="browser"
+              class="accent-sky-500"
+            />
+            <span>Send via Active Browser Context</span>
+          </label>
+        </div>
+
+        <div>
+          <div class="text-slate-400 mb-1">Headers (JSON):</div>
+          <textarea
+            rows="3"
+            bind:value={replayHeadersText}
+            class="w-full bg-slate-950 border border-slate-700 rounded p-2 font-mono text-slate-200 focus:outline-none focus:border-sky-500"
+          ></textarea>
+        </div>
+
+        <div>
+          <div class="text-slate-400 mb-1">Request Body / Payload:</div>
+          <textarea
+            rows="4"
+            bind:value={replayBody}
+            class="w-full bg-slate-950 border border-slate-700 rounded p-2 font-mono text-slate-200 focus:outline-none focus:border-sky-500"
+          ></textarea>
+        </div>
+
+        {#if replayResult}
+          <div
+            class="bg-slate-950 border border-slate-800 rounded-lg p-3 flex flex-col gap-1.5"
+          >
+            <div class="flex items-center justify-between">
+              <span
+                class="font-mono font-bold {replayResult.status >= 200 &&
+                replayResult.status < 300
+                  ? 'text-emerald-400'
+                  : 'text-rose-400'}"
+              >
+                {replayResult.status
+                  ? `${replayResult.status} ${replayResult.statusText}`
+                  : "Request Error"}
+              </span>
+              <span class="text-slate-500">
+                {replayResult.durationMs} ms • via {replayResult.modeUsed}
+              </span>
+            </div>
+            {#if replayResult.error}
+              <div class="text-rose-300 font-mono">{replayResult.error}</div>
+            {:else}
+              <pre
+                class="max-h-40 overflow-auto bg-slate-900 p-2 rounded text-[11px] font-mono text-slate-200">{replayResult.body}</pre>
+            {/if}
+          </div>
+        {/if}
+      </div>
+
+      <div
+        class="flex items-center justify-end gap-2 px-4 py-3 border-t border-slate-800 bg-slate-900"
+      >
+        <button
+          onclick={() => (selectedNetErr = null)}
+          class="px-3 py-1.5 rounded-lg text-xs bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
+        >
+          Tutup
+        </button>
+        <button
+          onclick={handleRunReplay}
+          disabled={replaying}
+          class="px-4 py-1.5 rounded-lg text-xs font-semibold bg-sky-500 hover:bg-sky-400 disabled:opacity-50 text-slate-950 cursor-pointer"
+        >
+          {replaying ? "Sending..." : "Send Request"}
+        </button>
+      </div>
+    </div>
+  </div>
+{/if}
+
+<!-- Wireless ADB QR Pairing Modal -->
+{#if pairingSession}
+  <div
+    class="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-4"
+  >
+    <div
+      class="bg-slate-900 border border-slate-700 rounded-xl max-w-sm w-full p-5 flex flex-col items-center gap-4 shadow-2xl"
+    >
+      <div class="w-full flex items-center justify-between">
+        <h3 class="text-sm font-semibold text-slate-100">
+          Wireless ADB Pairing (Android 11+)
+        </h3>
+        <button
+          onclick={handleCloseWirelessQR}
+          class="text-slate-400 hover:text-white cursor-pointer"
+        >
+          ✕
+        </button>
+      </div>
+
+      <div class="bg-white p-3 rounded-xl">
+        <img
+          src="data:image/png;base64,{pairingSession.qrBase64}"
+          alt="ADB Wireless QR Code"
+          class="w-52 h-52"
+        />
+      </div>
+
+      <p class="text-xs text-center text-slate-300 leading-relaxed">
+        Buka <strong>
+          Settings &gt; Developer Options &gt; Wireless debugging &gt; Pair
+          device with QR code
+        </strong> di HP Android Anda lalu pindai kode di atas.
+      </p>
+
+      <div class="text-[11px] text-sky-400 text-center animate-pulse">
+        {pairingStatus}
+      </div>
+    </div>
+  </div>
+{/if}
+
+<!-- Screenshot Preview Modal -->
+{#if previewBase64}
+  <div
+    class="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-4"
+  >
+    <div
+      class="bg-slate-900 border border-slate-700 rounded-xl max-w-5xl w-full max-h-[92vh] flex flex-col shadow-2xl overflow-hidden text-left"
+    >
+      <div
+        class="flex items-center justify-between px-4 py-3 border-b border-slate-800"
+      >
+        <div class="text-left min-w-0">
+          <h3 class="text-sm font-semibold text-slate-100">
+            Pratinjau Screenshot
+          </h3>
+          <p class="text-xs text-slate-400 truncate max-w-2xl">
+            {connectedLabel} — {connectedURL}
+          </p>
+        </div>
+        <button
+          onclick={() => {
+            previewBase64 = null;
+            annotatedBase64 = null;
+          }}
+          class="text-slate-400 hover:text-slate-200 px-2 py-1 rounded hover:bg-slate-800 text-sm cursor-pointer shrink-0"
+        >
+          ✕
+        </button>
+      </div>
+
+      <div class="flex-1 overflow-y-auto p-3 bg-slate-950/90">
+        <ScreenshotAnnotator
+          imageBase64={previewBase64}
+          onExport={(updated) => (annotatedBase64 = updated)}
+        />
+      </div>
+
+      {#if savedPath}
+        <div
+          class="px-4 py-2 bg-emerald-950/50 border-t border-emerald-800/60 text-xs text-emerald-300 truncate"
+        >
+          Tersimpan di: <span class="font-mono">{savedPath}</span>
+        </div>
+      {/if}
+
+      <div
+        class="flex items-center justify-between px-4 py-3 border-t border-slate-800 bg-slate-900"
+      >
+        <button
+          onclick={handleTakeScreenshot}
+          disabled={capturing}
+          class="px-3 py-1.5 rounded-lg text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 transition cursor-pointer"
+        >
+          {capturing ? "Mengambil ulang..." : "Ambil Ulang"}
+        </button>
+
+        <div class="flex items-center gap-2">
+          <button
+            onclick={handleCopyClipboard}
+            class="px-4 py-1.5 rounded-lg text-xs font-semibold bg-sky-500 hover:bg-sky-400 text-slate-950 transition cursor-pointer"
+          >
+            {copySuccess ? "✓ Tersalin ke Clipboard!" : "Copy to Clipboard"}
+          </button>
+
+          <button
+            onclick={handleSaveFile}
+            class="px-4 py-1.5 rounded-lg text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white transition cursor-pointer"
+          >
+            Save PNG...
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+{/if}
+
+<!-- Video Recording Preview Modal (Smooth 15 FPS HTTP MJPEG Stream) -->
+{#if previewVideoPath && previewImgSrc}
+  <div
+    class="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-4"
+  >
+    <div
+      class="bg-slate-900 border border-slate-700 rounded-xl max-w-5xl w-full max-h-[92vh] flex flex-col shadow-2xl overflow-hidden text-left"
+    >
+      <div
+        class="flex items-center justify-between px-4 py-3 border-b border-slate-800"
+      >
+        <div class="text-left min-w-0">
+          <h3 class="text-sm font-semibold text-slate-100">
+            Pratinjau Rekaman Layar
+          </h3>
+          <p class="text-xs text-slate-400 truncate max-w-2xl">
+            {activeEncoderLabel} • Durasi: {videoDurationSec.toFixed(1)}s •
+            Preset: {recordingPresets.find((p) => p.value === recordingPreset)
+              ?.label || recordingPreset}
+          </p>
+        </div>
+        <button
+          onclick={closeVideoPreview}
+          class="text-slate-400 hover:text-slate-200 px-2 py-1 rounded hover:bg-slate-800 text-sm cursor-pointer shrink-0"
+        >
+          ✕
+        </button>
+      </div>
+
+      <div
+        class="flex-1 overflow-y-auto p-4 bg-slate-950/95 flex flex-col items-center justify-center gap-3"
+      >
+        <img
+          src={previewImgSrc}
+          alt="Pratinjau rekaman layar"
+          onerror={() => {
+            if (previewStreamBase && videoDurationSec > 0) {
+              const fallbackAt = Math.max(0, videoDurationSec - 0.3);
+              previewImgSrc = `${previewStreamBase}/frame?at=${fallbackAt.toFixed(2)}&fallback=1`;
+            }
+          }}
+          class="max-h-[54vh] w-auto max-w-full rounded-lg border border-slate-800 bg-black shadow-lg object-contain select-none"
+        />
+
+        <!-- Kontrol Play / Pause & Timeline Scrubber -->
+        <div
+          class="w-full max-w-3xl flex items-center gap-3 bg-slate-900 border border-slate-800 rounded-lg px-3 py-2 text-xs"
+        >
+          <button
+            onclick={togglePreviewPlayback}
+            class="px-3 py-1 rounded bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold cursor-pointer shrink-0"
+          >
+            {isPlayingPreview ? "⏸ Pause" : "▶ Play"}
+          </button>
+
+          <input
+            type="range"
+            min="0"
+            max={videoDurationSec}
+            step="0.1"
+            bind:value={currentSec}
+            oninput={() => pausePreviewPlayback()}
+            class="flex-1 accent-sky-500 cursor-pointer"
+          />
+
+          <span class="font-mono text-slate-300 shrink-0">
+            {currentSec.toFixed(1)}s / {videoDurationSec.toFixed(1)}s
+          </span>
+        </div>
+      </div>
+
+      {#if videoSavedPath}
+        <div
+          class="px-4 py-2 bg-emerald-950/50 border-t border-emerald-800/60 text-xs text-emerald-300 truncate"
+        >
+          Video tersimpan di: <span class="font-mono">{videoSavedPath}</span>
+        </div>
+      {/if}
+
+      <div
+        class="flex items-center justify-between px-4 py-3 border-t border-slate-800 bg-slate-900"
+      >
+        <button
+          onclick={closeVideoPreview}
+          class="px-3 py-1.5 rounded-lg text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 transition cursor-pointer"
+        >
+          Tutup
+        </button>
+
+        <button
+          onclick={handleSaveRecording}
+          class="px-4 py-1.5 rounded-lg text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white transition cursor-pointer"
+        >
+          Save MP4...
+        </button>
+      </div>
+    </div>
+  </div>
+{/if}

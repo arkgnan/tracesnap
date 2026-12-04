@@ -1,0 +1,213 @@
+package desktop
+
+import (
+	"encoding/json"
+	"fmt"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sync"
+	"time"
+
+	"tracesnap/internal/protocol"
+)
+
+type activeBrowser struct {
+	cmd        *exec.Cmd
+	profileDir string
+	target     protocol.TargetInfo
+}
+
+type Launcher struct {
+	mu      sync.Mutex
+	running *activeBrowser
+}
+
+func NewLauncher() *Launcher {
+	return &Launcher{}
+}
+
+func allocateFreePort() (int, error) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return 0, err
+	}
+	defer l.Close()
+	return l.Addr().(*net.TCPAddr).Port, nil
+}
+
+func (l *Launcher) Launch(browser BrowserInfo, startURL string) (protocol.TargetInfo, error) {
+	l.Stop()
+
+	if startURL == "" {
+		startURL = "https://example.com"
+	}
+
+	port, err := allocateFreePort()
+	if err != nil {
+		return protocol.TargetInfo{}, fmt.Errorf("gagal mengalokasikan port debug: %w", err)
+	}
+
+	profileDir, err := os.MkdirTemp("", "tracesnap-browser-*")
+	if err != nil {
+		return protocol.TargetInfo{}, fmt.Errorf("gagal membuat direktori profil sementara: %w", err)
+	}
+
+	var cmd *exec.Cmd
+	var target protocol.TargetInfo
+
+	switch browser.Engine {
+	case "chromium":
+		args := []string{
+			fmt.Sprintf("--remote-debugging-port=%d", port),
+			fmt.Sprintf("--user-data-dir=%s", profileDir),
+			"--no-first-run",
+			"--no-default-browser-check",
+			"--disable-extensions",
+			"--disable-sync",
+			"--disable-background-networking",
+			startURL,
+		}
+		cmd = exec.Command(browser.Path, args...)
+		if err := cmd.Start(); err != nil {
+			_ = os.RemoveAll(profileDir)
+			return protocol.TargetInfo{}, fmt.Errorf("gagal menjalankan %s: %w", browser.Name, err)
+		}
+
+		wsURL, tabID, title, err := waitForChromiumTarget(port, 6*time.Second)
+		if err != nil {
+			_ = cmd.Process.Kill()
+			_ = os.RemoveAll(profileDir)
+			return protocol.TargetInfo{}, err
+		}
+
+		target = protocol.TargetInfo{
+			ID:           tabID,
+			Title:        title,
+			URL:          startURL,
+			Browser:      browser.Name,
+			Engine:       "chromium",
+			IsBeta:       false,
+			WebSocketURL: wsURL,
+		}
+
+	case "gecko":
+		// Konfigurasi user.js untuk mengizinkan remote debugging tanpa prompt pada Firefox / Zen
+		userJS := `user_pref("devtools.debugger.remote-enabled", true);
+user_pref("devtools.chrome.enabled", true);
+user_pref("devtools.debugger.prompt-connection", false);
+user_pref("browser.shell.checkDefaultBrowser", false);
+`
+		_ = os.WriteFile(filepath.Join(profileDir, "user.js"), []byte(userJS), 0644)
+
+		args := []string{
+			"-no-remote",
+			"-profile", profileDir,
+			"-start-debugger-server", fmt.Sprintf("%d", port),
+			startURL,
+		}
+		cmd = exec.Command(browser.Path, args...)
+		if err := cmd.Start(); err != nil {
+			_ = os.RemoveAll(profileDir)
+			return protocol.TargetInfo{}, fmt.Errorf("gagal menjalankan %s: %w", browser.Name, err)
+		}
+
+		tcpAddr := fmt.Sprintf("127.0.0.1:%d", port)
+		if err := waitForTCPReady(tcpAddr, 6*time.Second); err != nil {
+			_ = cmd.Process.Kill()
+			_ = os.RemoveAll(profileDir)
+			return protocol.TargetInfo{}, err
+		}
+
+		target = protocol.TargetInfo{
+			ID:      fmt.Sprintf("gecko-%d", port),
+			Title:   browser.Name + " Session",
+			URL:     startURL,
+			Browser: browser.Name,
+			Engine:  "gecko",
+			IsBeta:  true,
+			TCPAddr: tcpAddr,
+		}
+
+	default:
+		_ = os.RemoveAll(profileDir)
+		return protocol.TargetInfo{}, fmt.Errorf("engine browser tidak didukung: %s", browser.Engine)
+	}
+
+	l.mu.Lock()
+	l.running = &activeBrowser{
+		cmd:        cmd,
+		profileDir: profileDir,
+		target:     target,
+	}
+	l.mu.Unlock()
+
+	go func(c *exec.Cmd, dir string) {
+		_ = c.Wait()
+		_ = os.RemoveAll(dir)
+	}(cmd, profileDir)
+
+	return target, nil
+}
+
+func (l *Launcher) Stop() {
+	l.mu.Lock()
+	cur := l.running
+	l.running = nil
+	l.mu.Unlock()
+
+	if cur != nil {
+		if cur.cmd != nil && cur.cmd.Process != nil {
+			_ = cur.cmd.Process.Kill()
+		}
+		if cur.profileDir != "" {
+			_ = os.RemoveAll(cur.profileDir)
+		}
+	}
+}
+
+func waitForChromiumTarget(port int, timeout time.Duration) (wsURL, id, title string, err error) {
+	deadline := time.Now().Add(timeout)
+	httpClient := &http.Client{Timeout: 500 * time.Millisecond}
+	endpoint := fmt.Sprintf("http://127.0.0.1:%d/json", port)
+
+	for time.Now().Before(deadline) {
+		resp, reqErr := httpClient.Get(endpoint)
+		if reqErr == nil {
+			var targets []struct {
+				ID                   string `json:"id"`
+				Type                 string `json:"type"`
+				Title                string `json:"title"`
+				WebSocketDebuggerURL string `json:"webSocketDebuggerUrl"`
+			}
+			if json.NewDecoder(resp.Body).Decode(&targets) == nil {
+				_ = resp.Body.Close()
+				for _, t := range targets {
+					if t.Type == "page" && t.WebSocketDebuggerURL != "" {
+						return t.WebSocketDebuggerURL, t.ID, t.Title, nil
+					}
+				}
+			} else {
+				_ = resp.Body.Close()
+			}
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+
+	return "", "", "", fmt.Errorf("timeout menunggu port debugging Chromium (%d)", port)
+}
+
+func waitForTCPReady(addr string, timeout time.Duration) error {
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		conn, err := net.DialTimeout("tcp", addr, 300*time.Millisecond)
+		if err == nil {
+			_ = conn.Close()
+			return nil
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	return fmt.Errorf("timeout menunggu port debugging Firefox/Zen (%s)", addr)
+}

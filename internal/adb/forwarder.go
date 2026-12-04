@@ -1,0 +1,214 @@
+package adb
+
+import (
+	"context"
+	"crypto/tls"
+	"fmt"
+	"net"
+	"net/http"
+	"net/http/httputil"
+	"net/url"
+	"strings"
+	"sync"
+	"time"
+)
+
+type TunnelInfo struct {
+	ID         string `json:"id"`
+	Serial     string `json:"serial"`
+	TargetURL  string `json:"targetUrl"`
+	MobileURL  string `json:"mobileUrl"`
+	LocalPort  int    `json:"localPort"`
+	TunnelType string `json:"tunnelType"` // "port" atau "domain"
+}
+
+type activeTunnel struct {
+	info   TunnelInfo
+	server *http.Server
+}
+
+type Forwarder struct {
+	client  *Client
+	mu      sync.Mutex
+	tunnels map[string]*activeTunnel
+}
+
+func NewForwarder(client *Client) *Forwarder {
+	return &Forwarder{
+		client:  client,
+		tunnels: make(map[string]*activeTunnel),
+	}
+}
+
+// ScanLocalDevPorts mendeteksi port dev server yang sedang aktif di laptop
+func (f *Forwarder) ScanLocalDevPorts() []int {
+	candidates := []int{8000, 5173, 3000, 8080, 4200, 8888, 9000}
+	active := make([]int, 0)
+
+	for _, port := range candidates {
+		conn, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", port), 120*time.Millisecond)
+		if err == nil {
+			_ = conn.Close()
+			active = append(active, port)
+		}
+	}
+	return active
+}
+
+// ForwardPort meneruskan port lokal standar (misal localhost:8000) ke perangkat Android
+func (f *Forwarder) ForwardPort(serial string, port int, targetBrowser string) (TunnelInfo, error) {
+	if err := f.client.ReversePort(serial, port, port); err != nil {
+		return TunnelInfo{}, fmt.Errorf("gagal reverse port %d: %w", port, err)
+	}
+
+	mobileURL := fmt.Sprintf("http://localhost:%d", port)
+	id := fmt.Sprintf("%s-port-%d", serial, port)
+	info := TunnelInfo{
+		ID:         id,
+		Serial:     serial,
+		TargetURL:  mobileURL,
+		MobileURL:  mobileURL,
+		LocalPort:  port,
+		TunnelType: "port",
+	}
+
+	f.mu.Lock()
+	f.tunnels[id] = &activeTunnel{info: info}
+	f.mu.Unlock()
+
+	f.openURLOnDevice(serial, mobileURL, targetBrowser)
+	return info, nil
+}
+
+// ForwardDomain membuat reverse proxy lokal untuk virtual host (misal https://customerportal.test)
+func (f *Forwarder) ForwardDomain(serial, rawTargetURL string, targetBrowser string) (TunnelInfo, error) {
+	rawTargetURL = strings.TrimSpace(rawTargetURL)
+	if !strings.HasPrefix(rawTargetURL, "http://") && !strings.HasPrefix(rawTargetURL, "https://") {
+		rawTargetURL = "http://" + rawTargetURL
+	}
+
+	parsed, err := url.Parse(rawTargetURL)
+	if err != nil || parsed.Host == "" {
+		return TunnelInfo{}, fmt.Errorf("URL lokal tidak valid: %s", rawTargetURL)
+	}
+
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return TunnelInfo{}, fmt.Errorf("gagal membuka port proxy lokal: %w", err)
+	}
+	localPort := listener.Addr().(*net.TCPAddr).Port
+	mobileHost := fmt.Sprintf("localhost:%d", localPort)
+	mobileURL := fmt.Sprintf("http://%s", mobileHost)
+
+	proxy := httputil.NewSingleHostReverseProxy(parsed)
+	proxy.Transport = &http.Transport{
+		TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
+	}
+
+	origDirector := proxy.Director
+	proxy.Director = func(req *http.Request) {
+		origDirector(req)
+		req.Host = parsed.Host
+		req.Header.Set("X-Forwarded-Host", mobileHost)
+		req.Header.Set("X-Forwarded-Proto", "http")
+	}
+
+	proxy.ModifyResponse = func(resp *http.Response) error {
+		// Tulis ulang redirect Location agar tetap mengarah ke localhost:<localPort> di HP
+		if loc := resp.Header.Get("Location"); loc != "" {
+			loc = strings.ReplaceAll(loc, "https://"+parsed.Host, mobileURL)
+			loc = strings.ReplaceAll(loc, "http://"+parsed.Host, mobileURL)
+			resp.Header.Set("Location", loc)
+		}
+		// Hapus atribut Domain & Secure pada Set-Cookie agar sesi login Laravel tetap jalan di HTTP localhost
+		if cookies := resp.Header.Values("Set-Cookie"); len(cookies) > 0 {
+			resp.Header.Del("Set-Cookie")
+			for _, c := range cookies {
+				cleaned := strings.ReplaceAll(c, "; Secure", "")
+				cleaned = strings.ReplaceAll(cleaned, "; secure", "")
+				resp.Header.Add("Set-Cookie", cleaned)
+			}
+		}
+		return nil
+	}
+
+	srv := &http.Server{Handler: proxy}
+	go func() {
+		_ = srv.Serve(listener)
+	}()
+
+	if err := f.client.ReversePort(serial, localPort, localPort); err != nil {
+		_ = srv.Close()
+		return TunnelInfo{}, fmt.Errorf("gagal adb reverse untuk domain bridge: %w", err)
+	}
+
+	id := fmt.Sprintf("%s-domain-%d", serial, localPort)
+	info := TunnelInfo{
+		ID:         id,
+		Serial:     serial,
+		TargetURL:  rawTargetURL,
+		MobileURL:  mobileURL,
+		LocalPort:  localPort,
+		TunnelType: "domain",
+	}
+
+	f.mu.Lock()
+	f.tunnels[id] = &activeTunnel{info: info, server: srv}
+	f.mu.Unlock()
+
+	f.openURLOnDevice(serial, mobileURL, targetBrowser)
+	return info, nil
+}
+
+func (f *Forwarder) ListTunnels() []TunnelInfo {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	list := make([]TunnelInfo, 0, len(f.tunnels))
+	for _, t := range f.tunnels {
+		list = append(list, t.info)
+	}
+	return list
+}
+
+func (f *Forwarder) StopTunnel(id string) error {
+	f.mu.Lock()
+	t, ok := f.tunnels[id]
+	if ok {
+		delete(f.tunnels, id)
+	}
+	f.mu.Unlock()
+
+	if !ok {
+		return nil
+	}
+	if t.server != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = t.server.Shutdown(ctx)
+	}
+	_, _ = f.client.HostCommand(fmt.Sprintf("host-serial:%s:killforward:tcp:%d", t.info.Serial, t.info.LocalPort))
+	return nil
+}
+
+func (f *Forwarder) openURLOnDevice(serial, targetURL, targetBrowser string) {
+	if targetBrowser == "" || targetBrowser == "none" {
+		return
+	}
+
+	var cmd string
+	switch targetBrowser {
+	case "chrome":
+		cmd = fmt.Sprintf("am start -a android.intent.action.VIEW -p com.android.chrome -d %q", targetURL)
+	case "firefox":
+		cmd = fmt.Sprintf("am start -a android.intent.action.VIEW -p org.mozilla.firefox -d %q", targetURL)
+	default:
+		cmd = fmt.Sprintf("am start -a android.intent.action.VIEW -d %q", targetURL)
+	}
+
+	out, err := f.client.Shell(serial, cmd)
+	// Fallback ke browser default jika package spesifik tidak terpasang di HP
+	if err != nil || strings.Contains(out, "Error:") {
+		_, _ = f.client.Shell(serial, fmt.Sprintf("am start -a android.intent.action.VIEW -d %q", targetURL))
+	}
+}
