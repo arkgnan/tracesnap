@@ -15,7 +15,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 )
 
@@ -502,7 +501,7 @@ func (r *RecorderManager) buildPipeWirePortalCmd(
 
 	cmd := exec.CommandContext(ctx, "sh", "-c", gstCmdStr)
 	cmd.ExtraFiles = []*os.File{ps.fdFile}
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	setProcessGroup(cmd)
 	return cmd, label, nil
 }
 
@@ -535,7 +534,7 @@ func (r *RecorderManager) StopRecording() (string, error) {
 		}
 		if cmd.Process != nil {
 			// Kirim SIGINT ke seluruh process group (gst-launch-1.0) agar cepat EOS tanpa menunggu 5 detik
-			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGINT)
+			killProcessGroup(cmd)
 			_ = cmd.Process.Signal(os.Interrupt)
 		}
 

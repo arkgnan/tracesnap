@@ -22,10 +22,10 @@ jobs:
         with:
           go-version: "1.27"
 
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
         with:
-          node-version: "22"
+          bun-version: latest
 
       - name: Install Wails CLI
         run: go install github.com/wailsapp/wails/v2/cmd/wails@latest
@@ -37,10 +37,10 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path dist/portable/data
-          Copy-Item build/bin/TraceSnap.exe dist/portable/TraceSnap.exe
+          Copy-Item build/bin/tracesnap.exe dist/portable/tracesnap.exe
           Copy-Item README.md dist/portable/README.md
           Copy-Item THIRD_PARTY_LICENSES.md dist/portable/THIRD_PARTY_LICENSES.md
-          Compress-Archive -Path dist/portable/* -DestinationPath build/bin/TraceSnap-1.0.0-windows-portable.zip -Force
+          Compress-Archive -Path dist/portable/* -DestinationPath build/bin/TraceSnap-0.1.0-beta.1-windows-portable.zip -Force
 
       - name: Upload Windows Artifacts
         uses: actions/upload-artifact@v4
@@ -48,7 +48,7 @@ jobs:
           name: windows-release
           path: |
             build/bin/*-installer.exe
-            build/bin/TraceSnap-1.0.0-windows-portable.zip
+            build/bin/TraceSnap-0.1.0-beta.1-windows-portable.zip
 
   build-linux:
     name: Build Linux (.deb & .AppImage)
@@ -67,10 +67,10 @@ jobs:
         with:
           go-version: "1.27"
 
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
         with:
-          node-version: "22"
+          bun-version: latest
 
       - name: Install Wails CLI
         run: go install github.com/wailsapp/wails/v2/cmd/wails@latest
@@ -81,17 +81,17 @@ jobs:
       - name: Package .deb
         run: |
           mkdir -p dist/deb/DEBIAN dist/deb/usr/local/bin dist/deb/usr/share/applications dist/deb/usr/share/doc/tracesnap
-          cp build/bin/TraceSnap dist/deb/usr/local/bin/tracesnap
+          cp build/bin/tracesnap dist/deb/usr/local/bin/tracesnap
           chmod 755 dist/deb/usr/local/bin/tracesnap
           cp README.md THIRD_PARTY_LICENSES.md dist/deb/usr/share/doc/tracesnap/
           cat << 'EOF' > dist/deb/DEBIAN/control
           Package: tracesnap
-          Version: 1.0.0
+          Version: 0.1.0~beta1
           Section: devel
           Priority: optional
           Architecture: amd64
           Depends: libgtk-3-0, libwebkit2gtk-4.0-37
-          Maintainer: TraceSnap Maintainers <dev@tracesnap.local>
+          Maintainer: arkgnan <dedi.ananto@gmail.com>
           Description: Local-First Mobile & Desktop Web Inspector
           EOF
           cat << 'EOF' > dist/deb/usr/share/applications/tracesnap.desktop
@@ -103,12 +103,12 @@ jobs:
           Type=Application
           Categories=Development;WebDevelopment;
           EOF
-          dpkg-deb --build dist/deb build/bin/tracesnap_1.0.0_amd64.deb
+          dpkg-deb --build dist/deb build/bin/tracesnap_0.1.0-beta.1_amd64.deb
 
       - name: Package .AppImage
         run: |
           mkdir -p dist/AppDir/usr/bin
-          cp build/bin/TraceSnap dist/AppDir/usr/bin/tracesnap
+          cp build/bin/tracesnap dist/AppDir/usr/bin/tracesnap
           cat << 'EOF' > dist/AppDir/AppRun
           #!/bin/sh
           HERE="$(dirname "$(readlink -f "${0}")")"
@@ -126,15 +126,15 @@ jobs:
           printf '\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1f\x15\xc4\x89\x00\x00\x00\nIDATx\x9cc\x00\x01\x00\x00\x05\x00\x01\r\n-\xb4\x00\x00\x00\x00IEND\xaeB`\x82' > dist/AppDir/tracesnap.png
           wget -q https://github.com/AppImage/AppImageKit/releases/download/continuous/appimagetool-x86_64.AppImage -O /tmp/appimagetool
           chmod +x /tmp/appimagetool
-          ARCH=x86_64 /tmp/appimagetool --appimage-extract-and-run dist/AppDir build/bin/TraceSnap-1.0.0-x86_64.AppImage
+          ARCH=x86_64 /tmp/appimagetool --appimage-extract-and-run dist/AppDir build/bin/TraceSnap-0.1.0-beta.1-x86_64.AppImage
 
       - name: Upload Linux Artifacts
         uses: actions/upload-artifact@v4
         with:
           name: linux-release
           path: |
-            build/bin/tracesnap_1.0.0_amd64.deb
-            build/bin/TraceSnap-1.0.0-x86_64.AppImage
+            build/bin/tracesnap_0.1.0-beta.1_amd64.deb
+            build/bin/TraceSnap-0.1.0-beta.1-x86_64.AppImage
 
   build-macos:
     name: Build macOS (Universal DMG + Ad-Hoc Signing)
@@ -148,10 +148,10 @@ jobs:
         with:
           go-version: "1.27"
 
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
         with:
-          node-version: "22"
+          bun-version: latest
 
       - name: Install Wails CLI
         run: go install github.com/wailsapp/wails/v2/cmd/wails@latest
@@ -161,17 +161,17 @@ jobs:
 
       - name: Ad-Hoc Code Signing & Package DMG
         run: |
-          codesign --force --deep --sign - build/bin/TraceSnap.app
+          codesign --force --deep --sign - build/bin/tracesnap.app
           mkdir -p dist/dmg
-          cp -R build/bin/TraceSnap.app dist/dmg/
+          cp -R build/bin/tracesnap.app dist/dmg/
           ln -s /Applications dist/dmg/Applications
-          hdiutil create -volname "TraceSnap" -srcfolder dist/dmg -ov -format UDZO build/bin/TraceSnap-1.0.0-beta.1.dmg
+          hdiutil create -volname "TraceSnap" -srcfolder dist/dmg -ov -format UDZO build/bin/TraceSnap-0.1.0-beta.1.dmg
 
       - name: Upload macOS Artifacts
         uses: actions/upload-artifact@v4
         with:
           name: macos-release
-          path: build/bin/TraceSnap-1.0.0-beta.1.dmg
+          path: build/bin/TraceSnap-0.1.0-beta.1.dmg
 
   publish-github-release:
     name: Publish GitHub Release
@@ -187,6 +187,7 @@ jobs:
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
+          prerelease: true
           generate_release_notes: true
           files: |
             artifacts/windows-release/*
