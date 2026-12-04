@@ -8,7 +8,7 @@ import (
 	"sync"
 )
 
-const AppVersion = "0.1.0"
+const AppVersion = "0.1.1"
 
 // CustomBrowserEntry menyimpan path browser kustom yang ditambahkan pengguna
 type CustomBrowserEntry struct {

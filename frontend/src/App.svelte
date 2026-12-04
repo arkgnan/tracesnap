@@ -770,7 +770,7 @@
 >
   <!-- ZONE A: Top Control Bar -->
   <TopControlBar
-    appVersion={storeInfo?.appVersion ?? "0.1.0"}
+    appVersion={storeInfo?.appVersion ?? "1.0.0"}
     {isRecording}
     {isStopping}
     {recordingSeconds}
@@ -937,12 +937,10 @@
                     USB Debugging Permission Not Granted (Unauthorized)
                   </div>
                   <p class="text-amber-200/80 leading-relaxed">
-                    Unlock your phone screen and tap <strong>
-                      Allow
-                    </strong>
-                    on the <em>Allow USB debugging</em> dialog. If the dialog
-                    does not appear on your phone, click the button below to
-                    restart the ADB daemon.
+                    Unlock your phone screen and tap <strong> Allow </strong>
+                    on the <em>Allow USB debugging</em> dialog. If the dialog does
+                    not appear on your phone, click the button below to restart the
+                    ADB daemon.
                   </p>
                   <div class="flex items-center gap-2 pt-1">
                     <button
@@ -1089,7 +1087,8 @@
               <!-- Open Browser Tabs List -->
               {#if !dev.tabs || dev.tabs.length === 0}
                 <p class="text-xs text-slate-500 text-center py-2">
-                  Open a tab in Chrome / Firefox on your phone then click Refresh.
+                  Open a tab in Chrome / Firefox on your phone then click
+                  Refresh.
                 </p>
               {:else}
                 <div
@@ -1306,7 +1305,7 @@
 <CommunityDrawers
   {showRoadmap}
   {showWhatsNew}
-  appVersion={storeInfo?.appVersion ?? "0.1.0"}
+  appVersion={storeInfo?.appVersion ?? "1.0.0"}
   votedIds={appConfig.votedFeatureIds ?? []}
   onCloseRoadmap={() => (showRoadmap = false)}
   onCloseWhatsNew={handleCloseWhatsNew}
