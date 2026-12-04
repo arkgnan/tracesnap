@@ -30,6 +30,8 @@
     let remoteItems = $state<community.RoadmapItem[]>([]);
     let loadingRemote = $state(false);
     let syncedWithGitHub = $state(false);
+    let hasAttemptedSync = $state(false);
+    let syncError = $state("");
 
     let customSuggestions = $state<community.RoadmapItem[]>([]);
     let suggestionTitle = $state("");
@@ -39,90 +41,99 @@
     const fallbackRoadmap: community.RoadmapItem[] = [
         // --- VERSION 1.1+ (Near-Term Implementation Priority) ---
         {
-            id: "dual-browser-view",
+            id: "gh-1",
             versionGroup: "v1.1+",
             title: "Side-by-Side Dual Browser View",
             desc: "Display and control two browser engines simultaneously (Chromium on the left & Firefox on the right) in a single testing canvas to instantly validate cross-engine rendering differences.",
             status: "Up Next",
-            baseVotes: 58,
-            githubIssueNumber: 0,
-            githubUrl: "",
+            baseVotes: 0,
+            githubIssueNumber: 1,
+            githubUrl: `${GITHUB_REPO_URL}/issues/1`,
             fromGithub: false,
         },
         {
-            id: "in-app-video-trimmer",
+            id: "gh-2",
             versionGroup: "v1.1+",
             title: "In-App Video Trimmer",
             desc: "Simple video trimmer inside the session preview/gallery to cut irrelevant leading or trailing seconds before exporting MP4.",
             status: "Up Next",
-            baseVotes: 46,
-            githubIssueNumber: 0,
-            githubUrl: "",
+            baseVotes: 0,
+            githubIssueNumber: 2,
+            githubUrl: `${GITHUB_REPO_URL}/issues/2`,
             fromGithub: false,
         },
         {
-            id: "direct-issue-tracker",
+            id: "gh-3",
             versionGroup: "v1.1+",
             title: "Direct Issue Tracker Integration (Jira, Linear, GitHub)",
             desc: "Export full bug reports along with screenshots, videos, and telemetry logs directly to Jira Cloud, Linear, and GitHub Issues REST APIs using a local Personal Access Token.",
             status: "Up Next",
-            baseVotes: 51,
-            githubIssueNumber: 0,
-            githubUrl: "",
+            baseVotes: 0,
+            githubIssueNumber: 3,
+            githubUrl: `${GITHUB_REPO_URL}/issues/3`,
             fromGithub: false,
         },
         // --- VERSION 1.2+ (Apple Ecosystem & iPhone Real Device Testing) ---
         {
-            id: "ios-real-device-bridge",
+            id: "gh-4",
             versionGroup: "v1.2+",
             title: "Cross-OS iPhone Real Device Bridge (Windows, Linux & macOS)",
             desc: "Uses usbmuxd, libimobiledevice (ideviceinfo, idevicescreenshot, iproxy), and WebKit Inspector Protocol (WIP) without requiring a Mac.",
             status: "Planned",
-            baseVotes: 63,
-            githubIssueNumber: 0,
-            githubUrl: "",
+            baseVotes: 0,
+            githubIssueNumber: 4,
+            githubUrl: `${GITHUB_REPO_URL}/issues/4`,
             fromGithub: false,
         },
         {
-            id: "ios-agentless-silent-mode",
+            id: "gh-5",
             versionGroup: "v1.2+",
             title: "Agentless iOS Safari Inspection (Silent Mode)",
             desc: "Simply enable Web Inspector on iPhone to monitor Console Logs, Failed Network 4xx/5xx, Edit & Resend, Live DOM/CSS Editor, Slow Network, and Screenshot Annotator.",
             status: "Planned",
-            baseVotes: 49,
-            githubIssueNumber: 0,
-            githubUrl: "",
+            baseVotes: 0,
+            githubIssueNumber: 5,
+            githubUrl: `${GITHUB_REPO_URL}/issues/5`,
             fromGithub: false,
         },
         {
-            id: "smart-dom-search-bar",
+            id: "gh-6",
             versionGroup: "v1.2+",
             title: "Smart DOM Search Bar (Human-Friendly Element Finder)",
             desc: "Search elements without CSS selector syntax—matches button/link text, placeholder, name, id, and even input[type='hidden'] (CSRF tokens) to complement the Point-and-Click Picker.",
             status: "Planned",
-            baseVotes: 44,
-            githubIssueNumber: 0,
-            githubUrl: "",
+            baseVotes: 0,
+            githubIssueNumber: 6,
+            githubUrl: `${GITHUB_REPO_URL}/issues/6`,
             fromGithub: false,
         },
     ];
 
+    async function syncRoadmapFromGitHub() {
+        if (loadingRemote) return;
+        loadingRemote = true;
+        syncError = "";
+        try {
+            const items = await FetchGitHubRoadmap(GITHUB_REPO_SLUG);
+            if (items && items.length > 0) {
+                remoteItems = items;
+                syncedWithGitHub = true;
+            }
+        } catch (err: any) {
+            // Offline / API rate-limited -> keep fallbackRoadmap
+            syncError = String(err || "Offline");
+        } finally {
+            loadingRemote = false;
+        }
+    }
+
     $effect(() => {
-        if (showRoadmap && !syncedWithGitHub && !loadingRemote) {
-            loadingRemote = true;
-            FetchGitHubRoadmap(GITHUB_REPO_SLUG)
-                .then((items) => {
-                    if (items && items.length > 0) {
-                        remoteItems = items;
-                        syncedWithGitHub = true;
-                    }
-                })
-                .catch(() => {
-                    // Offline / repo not published yet -> use fallbackRoadmap
-                })
-                .finally(() => {
-                    loadingRemote = false;
-                });
+        if (showRoadmap && !hasAttemptedSync) {
+            hasAttemptedSync = true;
+            void syncRoadmapFromGitHub();
+        }
+        if (!showRoadmap) {
+            hasAttemptedSync = false;
         }
     });
 
@@ -199,13 +210,36 @@
                         <h3 class="text-sm font-semibold text-slate-100">
                             Product Roadmap & Voting
                         </h3>
-                        {#if syncedWithGitHub}
+                        {#if loadingRemote}
+                            <span
+                                class="text-[10px] px-1.5 py-0.5 rounded bg-sky-500/20 text-sky-300 border border-sky-500/30"
+                            >
+                                Syncing...
+                            </span>
+                        {:else if syncedWithGitHub}
                             <span
                                 class="text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/30"
                             >
                                 Live GitHub Issues
                             </span>
+                        {:else}
+                            <span
+                                class="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 border border-slate-700"
+                                title={syncError || "Offline fallback"}
+                            >
+                                {syncError.includes("403")
+                                    ? "Rate Limited (Offline)"
+                                    : "Offline Fallback"}
+                            </span>
                         {/if}
+                        <button
+                            onclick={() => void syncRoadmapFromGitHub()}
+                            disabled={loadingRemote}
+                            title="Refresh roadmap & 👍 counts from GitHub"
+                            class="text-[11px] text-slate-400 hover:text-sky-400 disabled:opacity-40 cursor-pointer"
+                        >
+                            ↻
+                        </button>
                     </div>
                     <p class="text-[11px] text-slate-400">
                         v1.1+ & v1.2+ Roadmap • Upvotes & suggestions linked to
