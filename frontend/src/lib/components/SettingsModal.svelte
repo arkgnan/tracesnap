@@ -94,7 +94,7 @@
             >
                 <div>
                     <h3 class="text-sm font-semibold text-slate-100">
-                        Pengaturan TraceSnap
+                        TraceSnap Settings
                     </h3>
                     <p
                         class="text-[11px] text-slate-400 font-mono truncate max-w-lg"
@@ -111,21 +111,21 @@
             </div>
 
             <div class="p-4 flex-1 overflow-y-auto flex flex-col gap-4 text-xs">
-                <!-- Mode Portable -->
+                <!-- Portable Mode -->
                 <div
                     class="bg-slate-950 border border-slate-800 rounded-lg p-3 flex items-center justify-between gap-3"
                 >
                     <div>
                         <div class="font-semibold text-slate-200">
-                            Mode Portable (Windows / Linux)
+                            Portable Mode (Windows / Linux)
                         </div>
                         <p class="text-[11px] text-slate-400 mt-0.5">
-                            Menyimpan <code class="text-sky-400">
+                            Stores <code class="text-sky-400">
                                 config.json
                             </code>
-                            dan hasil tangkapan di folder
-                            <code class="text-sky-400">./data/</code> berdampingan
-                            dengan file executable.
+                            and captures in the
+                            <code class="text-sky-400">./data/</code> folder next
+                            to the executable file.
                         </p>
                     </div>
                     {#if storeInfo?.isPortable}
@@ -133,14 +133,14 @@
                             <span
                                 class="px-2.5 py-1 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 font-semibold"
                             >
-                                ✓ Aktif
+                                ✓ Active
                             </span>
                             <button
                                 onclick={onDisablePortable}
                                 class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-rose-950/80 text-slate-300 hover:text-rose-300 border border-slate-700 hover:border-rose-800 font-medium transition cursor-pointer"
-                                title="Pindahkan kembali config.json ke direktori standar OS"
+                                title="Move config.json back to the standard OS directory"
                             >
-                                Nonaktifkan
+                                Disable
                             </button>
                         </div>
                     {:else}
@@ -148,7 +148,7 @@
                             onclick={onEnablePortable}
                             class="px-3 py-1.5 rounded-lg bg-sky-500/20 hover:bg-sky-500 text-sky-300 hover:text-slate-950 border border-sky-500/40 font-semibold transition cursor-pointer shrink-0"
                         >
-                            Aktifkan ./data
+                            Enable ./data
                         </button>
                     {/if}
                 </div>
@@ -158,12 +158,12 @@
                     <div
                         class="text-[11px] font-semibold uppercase text-slate-400"
                     >
-                        Lokasi Penyimpanan Default
+                        Default Storage Locations
                     </div>
 
                     <div class="flex flex-col gap-1">
                         <span class="text-slate-300">
-                            Folder Screen Recording (.mp4)
+                            Screen Recording Folder (.mp4)
                         </span>
                         <div class="flex items-center gap-2">
                             <input
@@ -174,7 +174,7 @@
                             <button
                                 onclick={async () => {
                                     const p = await onChooseDir(
-                                        "Pilih Folder Screen Recording",
+                                        "Select Screen Recording Folder",
                                     );
                                     if (p) draft.defaultRecordingDir = p;
                                 }}
@@ -187,7 +187,7 @@
 
                     <div class="flex flex-col gap-1">
                         <span class="text-slate-300">
-                            Folder Screenshot (.png)
+                            Screenshot Folder (.png)
                         </span>
                         <div class="flex items-center gap-2">
                             <input
@@ -198,7 +198,7 @@
                             <button
                                 onclick={async () => {
                                     const p = await onChooseDir(
-                                        "Pilih Folder Screenshot",
+                                        "Select Screenshot Folder",
                                     );
                                     if (p) draft.defaultScreenshotDir = p;
                                 }}
@@ -211,7 +211,7 @@
 
                     <div class="flex flex-col gap-1">
                         <span class="text-slate-300">
-                            Folder Export Log (.json)
+                            Log Export Folder (.json)
                         </span>
                         <div class="flex items-center gap-2">
                             <input
@@ -222,7 +222,7 @@
                             <button
                                 onclick={async () => {
                                     const p = await onChooseDir(
-                                        "Pilih Folder Export Log",
+                                        "Select Log Export Folder",
                                     );
                                     if (p) draft.defaultLogDir = p;
                                 }}
@@ -264,7 +264,7 @@
                                         onclick={() => removeBrowser(cb.id)}
                                         class="text-rose-400 hover:text-rose-300 px-2 py-1 cursor-pointer"
                                     >
-                                        Hapus
+                                        Remove
                                     </button>
                                 </div>
                             {/each}
@@ -275,13 +275,13 @@
                         <input
                             type="text"
                             bind:value={newBrowserName}
-                            placeholder="Nama (misal: Ungoogled Chromium)"
+                            placeholder="Name (e.g., Ungoogled Chromium)"
                             class="w-48 bg-slate-950 border border-slate-700 rounded px-2.5 py-1.5 text-slate-200"
                         />
                         <input
                             type="text"
                             bind:value={newBrowserPath}
-                            placeholder="/usr/bin/chromium atau C:\...\chrome.exe"
+                            placeholder="/usr/bin/chromium or C:\...\chrome.exe"
                             class="flex-1 min-w-[180px] bg-slate-950 border border-slate-700 rounded px-2.5 py-1.5 font-mono text-slate-200"
                         />
                         <button
@@ -291,13 +291,13 @@
                             }}
                             class="px-2.5 py-1.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 cursor-pointer"
                         >
-                            Pilih File...
+                            Choose File...
                         </button>
                         <button
                             onclick={addBrowser}
                             class="px-3 py-1.5 rounded bg-emerald-600 hover:bg-emerald-500 text-white font-semibold cursor-pointer"
                         >
-                            + Tambah
+                            + Add
                         </button>
                     </div>
                 </div>
@@ -310,14 +310,14 @@
                     onclick={onClose}
                     class="px-3 py-1.5 rounded-lg text-xs bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
                 >
-                    Batal
+                    Cancel
                 </button>
                 <button
                     onclick={handleSaveClick}
                     disabled={saving}
                     class="px-4 py-1.5 rounded-lg text-xs font-semibold bg-sky-500 hover:bg-sky-400 text-slate-950 cursor-pointer"
                 >
-                    {saving ? "Menyimpan..." : "Simpan Pengaturan"}
+                    {saving ? "Saving..." : "Save Settings"}
                 </button>
             </div>
         </div>

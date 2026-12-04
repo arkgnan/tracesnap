@@ -69,7 +69,7 @@
         <button
             onclick={onOpenWhatsNew}
             class="text-[11px] px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 flex items-center gap-1.5 transition cursor-pointer"
-            title="Lihat catatan pembaruan (What's New)"
+            title="View release notes (What's New)"
         >
             <span>v{appVersion}</span>
             {#if hasUnreadWhatsNew}
@@ -104,12 +104,12 @@
                 minWidthClass="min-w-[215px]"
                 menuWidthClass="w-64"
                 buttonClass="bg-slate-800 hover:bg-slate-700 text-slate-200 border-slate-700"
-                ariaLabel="Preset kualitas rekaman"
+                ariaLabel="Recording quality preset"
             />
             <button
                 onclick={() => onStartRecord("desktop")}
                 class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-rose-600/20 hover:bg-rose-600 text-rose-300 hover:text-white border border-rose-500/40 transition cursor-pointer"
-                title="Rekam Layar Desktop dengan Hardware Acceleration"
+                title="Record Desktop Screen with Hardware Acceleration"
             >
                 ● Rec Desktop
             </button>
@@ -120,7 +120,7 @@
             <button
                 onclick={() => onStartRecord("mobile", readyDev.serial)}
                 class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-indigo-600/20 hover:bg-indigo-600 text-indigo-300 hover:text-white border border-indigo-500/40 transition cursor-pointer"
-                title="Rekam Layar HP Android (Zero-Copy H.264 Remux)"
+                title="Record Android Screen (Zero-Copy H.264 Remux)"
             >
                 ● Rec Mobile
             </button>
@@ -154,7 +154,7 @@
         <button
             onclick={onOpenWirelessQR}
             class="px-3 py-1.5 rounded-lg text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition cursor-pointer"
-            title="Hubungkan Android via Wi-Fi QR Code (Android 11+)"
+            title="Connect Android via Wi-Fi QR Code (Android 11+)"
         >
             Wireless QR
         </button>
@@ -164,7 +164,7 @@
         <button
             onclick={onOpenRoadmap}
             class="px-2.5 py-1.5 rounded-lg text-xs font-medium bg-slate-800/80 hover:bg-slate-700 text-indigo-300 border border-slate-700 transition cursor-pointer"
-            title="Roadmap & Voting Fitur"
+            title="Roadmap & Feature Voting"
         >
             Roadmap
         </button>
@@ -172,7 +172,7 @@
         <button
             onclick={onOpenSettings}
             class="px-2.5 py-1.5 rounded-lg text-xs font-medium bg-slate-800/80 hover:bg-slate-700 text-slate-200 border border-slate-700 transition cursor-pointer"
-            title="Pengaturan Path Browser, Penyimpanan & Mode Portable"
+            title="Browser Paths, Storage & Portable Mode Settings"
         >
             ⚙ Settings
         </button>

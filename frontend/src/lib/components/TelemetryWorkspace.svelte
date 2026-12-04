@@ -81,7 +81,7 @@
     );
 
     function formatTime(ts: number): string {
-        return new Date(ts).toLocaleTimeString("id-ID", { hour12: false });
+        return new Date(ts).toLocaleTimeString("en-US", { hour12: false });
     }
 </script>
 
@@ -164,7 +164,7 @@
                 <button
                     onclick={onClearTelemetry}
                     class="px-2 py-0.5 rounded text-[11px] bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 cursor-pointer"
-                    title="Bersihkan daftar log dan request"
+                    title="Clear log and request lists"
                 >
                     Clear
                 </button>
@@ -177,8 +177,7 @@
         {#if activeTab === "network"}
             {#if filteredNetwork.length === 0}
                 <p class="text-slate-500 text-center py-8 font-sans">
-                    Belum ada request gagal (4xx / 5xx) yang cocok dengan
-                    filter.
+                    No failed requests (4xx / 5xx) matching the filter yet.
                 </p>
             {:else}
                 <VirtualList
@@ -219,7 +218,7 @@
         {:else if activeTab === "console"}
             {#if filteredConsole.length === 0}
                 <p class="text-slate-500 text-center py-8 font-sans">
-                    Belum ada log console yang tertangkap.
+                    No console logs captured yet.
                 </p>
             {:else}
                 <VirtualList
@@ -261,7 +260,7 @@
                                 onclick={onCancelDOMPicker}
                                 class="px-3.5 py-1.5 rounded-lg bg-amber-500/20 text-amber-300 border border-amber-500/50 text-xs font-semibold animate-pulse cursor-pointer"
                             >
-                                Klik elemen di browser / HP... (Batal)
+                                Click element in browser / phone... (Cancel)
                             </button>
                         {/if}
                     </div>
@@ -338,7 +337,7 @@
                                         <button
                                             onclick={() =>
                                                 onRemoveDOMAttribute(attrKey)}
-                                            title="Hapus atribut"
+                                            title="Remove attribute"
                                             class="px-2 py-1 rounded bg-rose-950/60 hover:bg-rose-600 text-rose-300 hover:text-white text-xs cursor-pointer"
                                         >
                                             ✕
@@ -351,7 +350,7 @@
                                 <input
                                     type="text"
                                     bind:value={newAttrName}
-                                    placeholder="attr (misal: disabled / type)"
+                                    placeholder="attr (e.g., disabled / type)"
                                     class="w-40 bg-slate-900 border border-slate-700 rounded px-2 py-1 text-xs font-mono text-slate-200"
                                 />
                                 <input
@@ -411,9 +410,9 @@
                     </div>
                 {:else}
                     <p class="text-slate-500 text-xs">
-                        Klik <strong>Pick Element on Page</strong> lalu arahkan kursor
-                        dan klik elemen apa pun di browser desktop atau layar HP
-                        untuk mengedit teks, atribut, atau HTML-nya secara langsung.
+                        Click <strong>Pick Element on Page</strong> then hover
+                        and click any element in the desktop browser or mobile
+                        screen to edit its text, attributes, or HTML directly.
                     </p>
                 {/if}
             </div>
@@ -425,12 +424,12 @@
                 >
                     <div>
                         <div class="text-[11px] text-slate-500 uppercase">
-                            Target Aktif
+                            Active Target
                         </div>
                         <div
                             class="font-semibold text-slate-200 mt-0.5 truncate"
                         >
-                            {connectedLabel || "Tidak ada sesi aktif"}
+                            {connectedLabel || "No active session"}
                         </div>
                         <div
                             class="text-[11px] text-slate-400 font-mono truncate mt-0.5"
@@ -446,31 +445,31 @@
                         <div class="font-semibold text-slate-200 mt-0.5">
                             {metadata
                                 ? `${metadata.width}×${metadata.height}px (DPR ${metadata.devicePixelRatio})`
-                                : "Belum terukur"}
+                                : "Not measured yet"}
                         </div>
                         <div class="text-[11px] text-sky-400 capitalize mt-0.5">
-                            Profil Jaringan: {networkProfile}
+                            Network Profile: {networkProfile}
                         </div>
                     </div>
 
                     <div>
                         <div class="text-[11px] text-slate-500 uppercase">
-                            Ringkasan Telemetri
+                            Telemetry Summary
                         </div>
                         <div class="font-semibold text-slate-200 mt-0.5">
                             {networkErrors.length} Failed Requests • {consoleLogs.length}
                             Console Logs
                         </div>
                         <div class="text-[11px] text-slate-400 mt-0.5">
-                            Buffer virtualized (hingga 5.000 baris)
+                            Virtualized buffer (up to 5,000 rows)
                         </div>
                     </div>
                 </div>
 
                 <div class="flex items-center justify-between">
                     <span class="text-xs text-slate-400">
-                        Ekspor seluruh log telemetri, DOM diff, dan metadata
-                        sesi ke file JSON untuk dilampirkan ke bug report.
+                        Export all telemetry logs, DOM diff, and session
+                        metadata to a JSON file to attach to bug reports.
                     </span>
                     <button
                         onclick={onExportLogs}

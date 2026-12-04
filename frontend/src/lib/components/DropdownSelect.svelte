@@ -12,7 +12,7 @@
     menuWidthClass = "w-36",
     sizeClass = "text-[11px]",
     buttonClass = "bg-slate-950 hover:bg-slate-900 text-slate-100 border-slate-700 hover:border-slate-600",
-    ariaLabel = "Pilih opsi",
+    ariaLabel = "Select option",
   }: {
     value: T;
     options: readonly SelectOption<T>[];
@@ -63,7 +63,7 @@
   {#if open}
     <button
       type="button"
-      aria-label="Tutup menu"
+      aria-label="Close menu"
       class="fixed inset-0 z-20 cursor-default bg-transparent"
       onclick={() => (open = false)}
     ></button>

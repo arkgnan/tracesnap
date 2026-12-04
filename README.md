@@ -1,26 +1,26 @@
 # TraceSnap — Local-First Mobile & Desktop Web Inspector
 
-**TraceSnap** adalah utilitas inspeksi web lintas platform (Windows, Linux, dan macOS) berbasis **Go + Wails v2 + Svelte 5** yang dirancang untuk menguji, merekam, dan mendiagnosis aplikasi web di perangkat Android maupun browser desktop terisolasi tanpa ketergantungan server cloud.
+**TraceSnap** is a cross-platform (Windows, Linux, and macOS) web inspection utility built with **Go + Wails v2 + Svelte 5**, designed to test, record, and diagnose web applications on Android devices and isolated desktop browsers without relying on cloud servers.
 
-## Fitur Utama
+## Key Features
 
-* **Dual Protocol Engine (Chromium CDP & Firefox Gecko RDP):** Inspeksi tab aktif di Chrome, Edge, Brave, Opera, maupun Firefox Android & Desktop.
-* **Zero-Config Local Tunneling:** Teruskan port lokal (`localhost:3000`, `8000`, `5173`) maupun virtual host `.test` (Laravel Herd / Valet) langsung ke perangkat Android melalui `adb reverse`.
-* **Showcase Mode & Wireless ADB QR:** Mirroring layar ponsel *always-on-top* via `scrcpy` serta pairing Wi-Fi Android 11+ dengan pemindaian QR Code.
-* **Hardware-Accelerated Screen Recording:** Perekaman layar desktop (termasuk dukungan Wayland ScreenCast Portal + PipeWire) dan Android menggunakan VA-API, NVENC, QuickSync, atau VideoToolbox.
+* **Dual Protocol Engine (Chromium CDP & Firefox Gecko RDP):** Inspect active tabs in Chrome, Edge, Brave, Opera, and Firefox on both Android & Desktop.
+* **Zero-Config Local Tunneling:** Forward local ports (`localhost:3000`, `8000`, `5173`) and `.test` virtual hosts (Laravel Herd / Valet) directly to Android devices via `adb reverse`.
+* **Showcase Mode & Wireless ADB QR:** *Always-on-top* phone screen mirroring via `scrcpy` and Android 11+ Wi-Fi pairing with QR Code scanning.
+* **Hardware-Accelerated Screen Recording:** Desktop screen recording (including Wayland ScreenCast Portal + PipeWire support) and Android recording using VA-API, NVENC, QuickSync, or VideoToolbox.
 * **Live Telemetry & Interactive Debugging:**
-  * Virtualized Console Logs & Failed Network Requests (`4xx`/`5xx`) dengan **Edit & Resend Request** (bypass CORS atau via konteks browser).
-  * **Point-and-Click DOM Inspector** dengan pelacakan DOM Diff dan Reset Element.
-  * **Screenshot Annotator** (panah, kotak, teks, blur/sensor data sensitif) dengan salin langsung ke clipboard native.
-* **Mode Portable (`./data/`):** Mendukung penyimpanan portabel tanpa instalasi sistem.
+  * Virtualized Console Logs & Failed Network Requests (`4xx`/`5xx`) with **Edit & Resend Request** (CORS bypass or via browser context).
+  * **Point-and-Click DOM Inspector** with DOM Diff tracking and Reset Element.
+  * **Screenshot Annotator** (arrows, rectangles, text, blur/censor sensitive data) with direct copy to native clipboard.
+* **Portable Mode (`./data/`):** Supports portable storage without system installation.
 
 ---
 
-## Panduan Instalasi Lintas OS
+## Cross-OS Installation Guide
 
 ### 1. Windows (Windows 10 / 11 x64)
-* **Installer:** Jalankan `TraceSnap-1.0.0-amd64-installer.exe` dan ikuti wizard instalasi.
-* **Mode Portable:** Ekstrak `TraceSnap-1.0.0-windows-portable.zip`, lalu aktifkan opsi **Mode Portable (`./data`)** di menu **Settings** (atau buat folder `data` di sebelah `TraceSnap.exe`).
+* **Installer:** Run `TraceSnap-1.0.0-amd64-installer.exe` and follow the installation wizard.
+* **Portable Mode:** Extract `TraceSnap-1.0.0-windows-portable.zip`, then enable **Portable Mode (`./data`)** in **Settings** (or create a `data` folder next to `TraceSnap.exe`).
 
 ### 2. Linux (Ubuntu / Debian / Arch / CachyOS — X11 & Wayland)
 * **Debian / Ubuntu (`.deb`):**
@@ -32,28 +32,28 @@
   chmod +x tracesnap_1.0.0_amd64.AppImage
   ./tracesnap_1.0.0_amd64.AppImage
   ```
-* **Dependensi Opsional Sistem (jika tidak memakai paket bundel)**: `android-tools` (adb), `scrcpy`, `ffmpeg`, serta `wl-clipboard` (Wayland) atau `xclip` (X11)
+* **Optional System Dependencies (if not using bundled packages):** `android-tools` (adb), `scrcpy`, `ffmpeg`, and `wl-clipboard` (Wayland) or `xclip` (X11).
 
 ### 3. macOS (Apple Silicon & Intel)
-* Buka berkas `TraceSnap-1.0.0-beta.1.dmg` dan seret `TraceSnap.app` ke folder Applications.
-* Karena rilis awal menggunakan *ad-hoc* code signing, hapus atribut karantina Gatekeeper sebelum membuka aplikasi pertama kali:  
+* Open `TraceSnap-1.0.0-beta.1.dmg` and drag `TraceSnap.app` to the Applications folder.
+* Since initial releases use *ad-hoc* code signing, remove the Gatekeeper quarantine attribute before launching the app for the first time:
   ```bash
   xattr -cr /Applications/TraceSnap.app
   ```
-* Jalankan **TraceSnap** dari Launchpad atau folder Applications.
+* Launch **TraceSnap** from Launchpad or the Applications folder.
 
-## Membangun dari Kode Sumber (Development) 
-Pastikan Go 1.27+, Node.js 22+, dan Wails CLI v2 sudah terpasang:
+## Building from Source (Development)
+Ensure Go 1.27+, Node.js 22+, and Wails CLI v2 are installed:
 ```bash
-# 1. Instal dependensi frontend
+# 1. Install frontend dependencies
 cd frontend && npm install && cd ..
 
-# 2. Jalankan mode pengembangan
+# 2. Run in development mode
 wails dev
 
-# 3. Build binary produksi
+# 3. Build production binary
 wails build
 ```
 
-## Lisensi & Atribusi Pihak Ketiga
-Kode sumber TraceSnap dilisensikan di bawah lisensi MIT. Informasi kepatuhan lisensi komponen eksternal (ADB, `scrcpy`, dan FFmpeg) tercantum pada berkas [THIRD_PARTY_LICENSES.md](./THIRD_PARTY_LICENSES.md).
+## License & Third-Party Attribution
+TraceSnap source code is licensed under the MIT License. License compliance details for external components (ADB, `scrcpy`, and FFmpeg) are listed in [THIRD_PARTY_LICENSES.md](./THIRD_PARTY_LICENSES.md).

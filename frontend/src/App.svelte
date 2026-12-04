@@ -64,7 +64,7 @@
   import SettingsModal from "./lib/components/SettingsModal.svelte";
   import CommunityDrawers from "./lib/components/CommunityDrawers.svelte";
 
-  // Sistem, Konfigurasi & Perangkat
+  // System, Configuration & Devices
   let sysStatus = $state<sysbin.EnvironmentStatus | null>(null);
   let appConfig = $state<config.AppConfig>(
     new config.AppConfig({
@@ -86,13 +86,13 @@
   let detectedPorts = $state<number[]>([]);
   let loadingDevices = $state(false);
 
-  // Modal & Drawer Fase 5
+  // Phase 5 Modals & Drawers
   let showSettings = $state(false);
   let showRoadmap = $state(false);
   let showWhatsNew = $state(false);
   let hasUnreadWhatsNew = $state(false);
 
-  // Sesi Inspeksi Aktif
+  // Active Inspection Session
   let connectedLabel = $state<string>("");
   let connectedURL = $state<string>("");
   let connectedTabId = $state<string>("");
@@ -120,18 +120,18 @@
   let pairingSession = $state<adb.PairingSession | null>(null);
   let pairingStatus = $state<string>("");
 
-  // Telemetri Real-Time (Buffer hingga 5000 untuk Virtualized Scrolling)
+  // Real-Time Telemetry (Buffer up to 5000 for Virtualized Scrolling)
   let networkErrors = $state<NetworkError[]>([]);
   let consoleLogs = $state<ConsoleEntry[]>([]);
 
-  // Screenshot & Modal Pratinjau
+  // Screenshot & Preview Modal
   let capturing = $state(false);
   let previewBase64 = $state<string | null>(null);
   let annotatedBase64 = $state<string | null>(null);
   let copySuccess = $state(false);
   let savedPath = $state<string>("");
 
-  // Notifikasi
+  // Notifications
   let statusMessage = $state<string>("");
   let errorMessage = $state<string>("");
 
@@ -158,7 +158,7 @@
 
   // Screen Recording (Smooth 15 FPS HTTP MJPEG Stream Preview)
   const recordingPresets = [
-    { value: "standard_1080p30", label: "Standar HD 1080p 30fps (Default)" },
+    { value: "standard_1080p30", label: "Standard HD 1080p 30fps (Default)" },
     { value: "compact_720p30", label: "Compact 720p 30fps" },
     { value: "compact_720p60", label: "Compact Smooth 720p 60fps" },
     { value: "fullhd_1080p60", label: "Full HD Smooth 1080p 60fps" },
@@ -183,8 +183,8 @@
   const openTargetOptions = [
     { value: "chrome", label: "Chrome" },
     { value: "firefox", label: "Firefox" },
-    { value: "default", label: "Browser Default" },
-    { value: "none", label: "Jangan Buka" },
+    { value: "default", label: "Default Browser" },
+    { value: "none", label: "Do Not Open" },
   ] as const;
 
   function stopPreviewClock() {
@@ -247,7 +247,7 @@
         recordingSeconds += 1;
       }, 1000);
     } catch (err: any) {
-      errorMessage = `Gagal mulai merekam: ${err}`;
+      errorMessage = `Failed to start recording: ${err}`;
     }
   }
 
@@ -281,7 +281,7 @@
       }
     } catch (err: any) {
       isRecording = false;
-      errorMessage = `Gagal menghentikan rekaman: ${err}`;
+      errorMessage = `Failed to stop recording: ${err}`;
     } finally {
       isStopping = false;
     }
@@ -309,9 +309,9 @@
       devices = devs ?? [];
       activeTunnels = await GetActiveTunnels();
       statusMessage =
-        "ADB server berhasil di-restart. Periksa layar ponsel Anda jika muncul dialog izin USB Debugging.";
+        "ADB server restarted successfully. Check your phone screen if a USB Debugging permission dialog appears.";
     } catch (err: any) {
-      errorMessage = `Gagal restart ADB: ${err}`;
+      errorMessage = `Failed to restart ADB: ${err}`;
     } finally {
       restartingADB = false;
     }
@@ -385,9 +385,9 @@
       connectedTabId = tab.id;
       connectedLabel = `${tab.title || "Untitled"} (${tab.browser})`;
       connectedURL = tab.url;
-      statusMessage = `Terhubung ke tab mobile: ${tab.title || tab.url}`;
+      statusMessage = `Connected to mobile tab: ${tab.title || tab.url}`;
     } catch (err: any) {
-      errorMessage = `Gagal terhubung ke tab: ${err}`;
+      errorMessage = `Failed to connect to tab: ${err}`;
     } finally {
       connectingId = "";
     }
@@ -403,9 +403,9 @@
       connectedTabId = target.id;
       connectedLabel = `${br.name} (Isolated)`;
       connectedURL = target.url;
-      statusMessage = `${br.name} diluncurkan dalam profil terisolasi.`;
+      statusMessage = `${br.name} launched in an isolated profile.`;
     } catch (err: any) {
-      errorMessage = `Gagal meluncurkan ${br.name}: ${err}`;
+      errorMessage = `Failed to launch ${br.name}: ${err}`;
     } finally {
       launchingBrowserId = "";
     }
@@ -419,7 +419,7 @@
       connectedLabel = "";
       connectedURL = "";
       resetTelemetry();
-      statusMessage = "Sesi inspeksi diputus.";
+      statusMessage = "Inspection session disconnected.";
     }
   }
 
@@ -453,7 +453,7 @@
     try {
       const info = await ForwardLocalPort(serial, port, mobileOpenTarget);
       activeTunnels = await GetActiveTunnels();
-      statusMessage = `Port localhost:${port} diteruskan -> ${info.mobileUrl}`;
+      statusMessage = `Port localhost:${port} forwarded -> ${info.mobileUrl}`;
       if (mobileOpenTarget !== "none") {
         setTimeout(() => refreshAll(false), 1200);
       }
@@ -475,7 +475,7 @@
         mobileOpenTarget,
       );
       activeTunnels = await GetActiveTunnels();
-      statusMessage = `Domain Bridge aktif: ${info.targetUrl} -> ${info.mobileUrl}`;
+      statusMessage = `Domain Bridge active: ${info.targetUrl} -> ${info.mobileUrl}`;
       if (mobileOpenTarget !== "none") {
         setTimeout(() => refreshAll(false), 1200);
       }
@@ -494,7 +494,7 @@
   async function handleOpenWirelessQR() {
     errorMessage = "";
     pairingStatus =
-      "Menunggu pemindaian QR dari Developer Options > Wireless debugging...";
+      "Waiting for QR scan from Developer Options > Wireless debugging...";
     try {
       pairingSession = await StartWirelessPairing();
     } catch (err: any) {
@@ -522,7 +522,7 @@
     try {
       await ClearSiteData();
       statusMessage =
-        "Cookies, LocalStorage, dan Cache situs aktif berhasil dibersihkan.";
+        "Cookies, LocalStorage, and Cache for the active site cleared successfully.";
     } catch (err: any) {
       errorMessage = String(err);
     }
@@ -539,7 +539,7 @@
       previewBase64 = raw;
       annotatedBase64 = raw;
     } catch (err: any) {
-      errorMessage = `Gagal mengambil screenshot: ${err}`;
+      errorMessage = `Failed to capture screenshot: ${err}`;
     } finally {
       capturing = false;
     }
@@ -603,15 +603,15 @@
     }
   }
 
-  // Handler Konfigurasi & Komunitas (Fase 5)
+  // Configuration & Community Handlers (Phase 5)
   async function handleSaveSettings(updated: config.AppConfig) {
     errorMessage = "";
     try {
       appConfig = await SaveAppConfig(updated);
       browsers = await GetDesktopBrowsers();
-      statusMessage = "Pengaturan TraceSnap berhasil disimpan ke config.json.";
+      statusMessage = "TraceSnap settings saved to config.json.";
     } catch (err: any) {
-      errorMessage = `Gagal menyimpan konfigurasi: ${err}`;
+      errorMessage = `Failed to save configuration: ${err}`;
     }
   }
 
@@ -621,9 +621,9 @@
       storeInfo = await EnablePortableMode();
       appConfig = await GetAppConfig();
       statusMessage =
-        "Mode Portable diaktifkan. Seluruh data disimpan di folder ./data/.";
+        "Portable Mode enabled. All data is stored in the ./data/ folder.";
     } catch (err: any) {
-      errorMessage = `Gagal mengaktifkan Mode Portable: ${err}`;
+      errorMessage = `Failed to enable Portable Mode: ${err}`;
     }
   }
 
@@ -633,9 +633,9 @@
       storeInfo = await DisablePortableMode();
       appConfig = await GetAppConfig();
       statusMessage =
-        "Mode Portable dinonaktifkan. Konfigurasi dikembalikan ke direktori standar OS.";
+        "Portable Mode disabled. Configuration restored to the standard OS directory.";
     } catch (err: any) {
-      errorMessage = `Gagal menonaktifkan Mode Portable: ${err}`;
+      errorMessage = `Failed to disable Portable Mode: ${err}`;
     }
   }
 
@@ -645,7 +645,7 @@
     try {
       await MarkWhatsNewSeen();
     } catch {
-      // Abaikan error penyimpanan versi
+      // Ignore version save error
     }
   }
 
@@ -679,10 +679,10 @@
       );
       const saved = await ExportTelemetryLogs(payload);
       if (saved) {
-        statusMessage = `Bundle telemetri berhasil diekspor ke: ${saved}`;
+        statusMessage = `Telemetry bundle exported to: ${saved}`;
       }
     } catch (err: any) {
-      errorMessage = `Gagal ekspor log: ${err}`;
+      errorMessage = `Failed to export logs: ${err}`;
     }
   }
 
@@ -715,7 +715,7 @@
         connectedLabel = "";
         connectedURL = "";
         resetTelemetry();
-        errorMessage = `Sesi terputus: ${reason}`;
+        errorMessage = `Session disconnected: ${reason}`;
       },
     );
 
@@ -726,12 +726,12 @@
     const offPaired = EventsOn("adb:paired", (endpoint: string) => {
       pairingSession = null;
       pairingStatus = "";
-      statusMessage = `Wireless ADB terhubung ke ${endpoint}`;
+      statusMessage = `Wireless ADB connected to ${endpoint}`;
       refreshAll(false);
     });
 
     const offPairErr = EventsOn("adb:pairing_error", (msg: string) => {
-      pairingStatus = `Gagal pairing: ${msg}`;
+      pairingStatus = `Pairing failed: ${msg}`;
     });
 
     const offDomPicked = EventsOn(
@@ -768,7 +768,7 @@
 <main
   class="min-h-screen bg-slate-950 text-slate-100 flex flex-col select-none text-sm"
 >
-  <!-- ZONA A: Top Control Bar -->
+  <!-- ZONE A: Top Control Bar -->
   <TopControlBar
     appVersion={storeInfo?.appVersion ?? "0.1.0"}
     {isRecording}
@@ -795,7 +795,7 @@
     onOpenWhatsNew={() => (showWhatsNew = true)}
   />
 
-  <!-- ZONA B: Active Session & Metadata Strip -->
+  <!-- ZONE B: Active Session & Metadata Strip -->
   <MetadataStrip
     {connectedLabel}
     {connectedURL}
@@ -824,7 +824,7 @@
   <div class="p-4 flex-1 flex flex-col gap-4 overflow-y-auto">
     <!-- Device & Browser Grid -->
     <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
-      <!-- KOLOM KIRI: Mobile Devices (ADB) + Showcase + Local Tunnel -->
+      <!-- LEFT COLUMN: Mobile Devices (ADB) + Showcase + Local Tunnel -->
       <section
         class="bg-slate-900/80 border border-slate-800 rounded-xl p-4 flex flex-col gap-3"
       >
@@ -851,31 +851,31 @@
             class="text-xs text-slate-400 p-4 border border-dashed border-slate-800 rounded-lg flex flex-col gap-2.5"
           >
             <div class="font-semibold text-slate-200">
-              Belum ada perangkat Android terdeteksi
+              No Android devices detected yet
             </div>
             <ol class="list-decimal list-inside space-y-1 text-slate-400">
               <li>
-                Buka <span class="text-slate-200">
+                Open <span class="text-slate-200">
                   Settings &gt; About Phone
                 </span>
-                lalu ketuk <span class="text-slate-200">Build Number</span> 7x.
+                then tap <span class="text-slate-200">Build Number</span> 7x.
               </li>
               <li>
-                Masuk ke <span class="text-slate-200">Developer Options</span>
-                dan aktifkan <span class="text-slate-200">USB Debugging</span>
-                (atau gunakan tombol
-                <span class="text-sky-400">Wireless QR</span> di atas).
+                Go to <span class="text-slate-200">Developer Options</span>
+                and enable <span class="text-slate-200">USB Debugging</span>
+                (or use the
+                <span class="text-sky-400">Wireless QR</span> button above).
               </li>
               <li>
-                Hubungkan kabel USB lalu ketuk <span class="text-slate-200">
+                Connect the USB cable then tap <span class="text-slate-200">
                   Allow
-                </span> pada popup izin di layar HP.
+                </span> on the permission popup on your phone screen.
               </li>
             </ol>
             <div
               class="flex items-center justify-between pt-2 border-t border-slate-800/80 text-[11px] text-slate-500"
             >
-              <span> Tanpa HP? Browser Desktop di kanan tetap berfungsi. </span>
+              <span> No phone? Desktop Browsers on the right still work. </span>
               <button
                 onclick={handleRestartADB}
                 disabled={restartingADB}
@@ -928,21 +928,21 @@
                 {/if}
               </div>
 
-              <!-- Banner Peringatan Jika Status Unauthorized / Offline -->
+              <!-- Warning Banner If Status is Unauthorized / Offline -->
               {#if dev.state === "unauthorized"}
                 <div
                   class="bg-amber-950/40 border border-amber-700/60 rounded-lg p-3 flex flex-col gap-2 text-xs"
                 >
                   <div class="font-semibold text-amber-300">
-                    Izin USB Debugging Belum Diberikan (Unauthorized)
+                    USB Debugging Permission Not Granted (Unauthorized)
                   </div>
                   <p class="text-amber-200/80 leading-relaxed">
-                    Buka kunci layar ponsel Anda dan ketuk <strong>
+                    Unlock your phone screen and tap <strong>
                       Allow
                     </strong>
-                    pada dialog <em>Allow USB debugging</em>. Jika dialog tidak
-                    muncul di layar HP, klik tombol di bawah untuk me-restart
-                    daemon ADB.
+                    on the <em>Allow USB debugging</em> dialog. If the dialog
+                    does not appear on your phone, click the button below to
+                    restart the ADB daemon.
                   </p>
                   <div class="flex items-center gap-2 pt-1">
                     <button
@@ -951,15 +951,15 @@
                       class="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 font-semibold transition cursor-pointer"
                     >
                       {restartingADB
-                        ? "Merestart ADB..."
-                        : "Restart ADB & Minta Ulang Popup"}
+                        ? "Restarting ADB..."
+                        : "Restart ADB & Re-request Popup"}
                     </button>
                     <button
                       onclick={() => refreshAll(false)}
                       disabled={loadingDevices}
                       class="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-slate-200 border border-slate-700 transition cursor-pointer"
                     >
-                      Cek Ulang Status
+                      Recheck Status
                     </button>
                   </div>
                 </div>
@@ -968,9 +968,9 @@
                   class="bg-slate-900/90 border border-slate-800 rounded-lg p-2.5 flex items-center justify-between gap-2 text-xs text-slate-400"
                 >
                   <span>
-                    Status perangkat: <strong class="text-slate-200">
+                    Device status: <strong class="text-slate-200">
                       {dev.state}
-                    </strong>. Coba cabut-pasang kabel USB atau restart ADB.
+                    </strong>. Try reconnecting the USB cable or restarting ADB.
                   </span>
                   <button
                     onclick={handleRestartADB}
@@ -991,12 +991,12 @@
                     <span
                       class="text-[11px] font-semibold uppercase tracking-wide text-slate-400"
                     >
-                      Buka Web Lokal Laptop di HP
+                      Open Local Web on Phone
                     </span>
                     <div
                       class="flex items-center gap-1.5 text-[11px] text-slate-400"
                     >
-                      <span>Buka di HP:</span>
+                      <span>Open on phone:</span>
                       <DropdownSelect
                         value={mobileOpenTarget}
                         options={openTargetOptions}
@@ -1007,7 +1007,7 @@
                             | "default"
                             | "none";
                         }}
-                        ariaLabel="Pilih target browser HP"
+                        ariaLabel="Select mobile browser target"
                       />
                     </div>
                   </div>
@@ -1075,7 +1075,7 @@
                           <button
                             onclick={() => handleStopTunnel(tun.id)}
                             class="text-emerald-400 hover:text-rose-300 cursor-pointer"
-                            title="Hentikan tunnel"
+                            title="Stop tunnel"
                           >
                             ✕
                           </button>
@@ -1089,7 +1089,7 @@
               <!-- Open Browser Tabs List -->
               {#if !dev.tabs || dev.tabs.length === 0}
                 <p class="text-xs text-slate-500 text-center py-2">
-                  Buka tab di Chrome / Firefox HP lalu klik Refresh.
+                  Open a tab in Chrome / Firefox on your phone then click Refresh.
                 </p>
               {:else}
                 <div
@@ -1146,7 +1146,7 @@
         {/if}
       </section>
 
-      <!-- KOLOM KANAN: Desktop Browsers (Isolated Launcher) -->
+      <!-- RIGHT COLUMN: Desktop Browsers (Isolated Launcher) -->
       <section
         class="bg-slate-900/80 border border-slate-800 rounded-xl p-4 flex flex-col gap-3"
       >
@@ -1207,7 +1207,7 @@
       </section>
     </div>
 
-    <!-- ZONA C: Real-Time Telemetry Workspace (4 Tab + Virtualized Scrolling) -->
+    <!-- ZONE C: Real-Time Telemetry Workspace (4 Tabs + Virtualized Scrolling) -->
     <TelemetryWorkspace
       {connectedLabel}
       {connectedURL}
@@ -1280,7 +1280,7 @@
     />
   </div>
 
-  <!-- ZONA D: Slim Bottom Status Bar -->
+  <!-- ZONE D: Slim Bottom Status Bar -->
   <BottomStatusBar
     {sysStatus}
     {activeEncoderLabel}
@@ -1424,7 +1424,7 @@
           onclick={() => (selectedNetErr = null)}
           class="px-3 py-1.5 rounded-lg text-xs bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
         >
-          Tutup
+          Close
         </button>
         <button
           onclick={handleRunReplay}
@@ -1467,10 +1467,10 @@
       </div>
 
       <p class="text-xs text-center text-slate-300 leading-relaxed">
-        Buka <strong>
+        Open <strong>
           Settings &gt; Developer Options &gt; Wireless debugging &gt; Pair
           device with QR code
-        </strong> di HP Android Anda lalu pindai kode di atas.
+        </strong> on your Android phone then scan the code above.
       </p>
 
       <div class="text-[11px] text-sky-400 text-center animate-pulse">
@@ -1493,7 +1493,7 @@
       >
         <div class="text-left min-w-0">
           <h3 class="text-sm font-semibold text-slate-100">
-            Pratinjau Screenshot
+            Screenshot Preview
           </h3>
           <p class="text-xs text-slate-400 truncate max-w-2xl">
             {connectedLabel} — {connectedURL}
@@ -1521,7 +1521,7 @@
         <div
           class="px-4 py-2 bg-emerald-950/50 border-t border-emerald-800/60 text-xs text-emerald-300 truncate"
         >
-          Tersimpan di: <span class="font-mono">{savedPath}</span>
+          Saved to: <span class="font-mono">{savedPath}</span>
         </div>
       {/if}
 
@@ -1533,7 +1533,7 @@
           disabled={capturing}
           class="px-3 py-1.5 rounded-lg text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 transition cursor-pointer"
         >
-          {capturing ? "Mengambil ulang..." : "Ambil Ulang"}
+          {capturing ? "Retaking..." : "Retake"}
         </button>
 
         <div class="flex items-center gap-2">
@@ -1541,7 +1541,7 @@
             onclick={handleCopyClipboard}
             class="px-4 py-1.5 rounded-lg text-xs font-semibold bg-sky-500 hover:bg-sky-400 text-slate-950 transition cursor-pointer"
           >
-            {copySuccess ? "✓ Tersalin ke Clipboard!" : "Copy to Clipboard"}
+            {copySuccess ? "✓ Copied to Clipboard!" : "Copy to Clipboard"}
           </button>
 
           <button
@@ -1569,10 +1569,10 @@
       >
         <div class="text-left min-w-0">
           <h3 class="text-sm font-semibold text-slate-100">
-            Pratinjau Rekaman Layar
+            Screen Recording Preview
           </h3>
           <p class="text-xs text-slate-400 truncate max-w-2xl">
-            {activeEncoderLabel} • Durasi: {videoDurationSec.toFixed(1)}s •
+            {activeEncoderLabel} • Duration: {videoDurationSec.toFixed(1)}s •
             Preset: {recordingPresets.find((p) => p.value === recordingPreset)
               ?.label || recordingPreset}
           </p>
@@ -1590,7 +1590,7 @@
       >
         <img
           src={previewImgSrc}
-          alt="Pratinjau rekaman layar"
+          alt="Screen recording preview"
           onerror={() => {
             if (previewStreamBase && videoDurationSec > 0) {
               const fallbackAt = Math.max(0, videoDurationSec - 0.3);
@@ -1600,7 +1600,7 @@
           class="max-h-[54vh] w-auto max-w-full rounded-lg border border-slate-800 bg-black shadow-lg object-contain select-none"
         />
 
-        <!-- Kontrol Play / Pause & Timeline Scrubber -->
+        <!-- Play / Pause & Timeline Scrubber Controls -->
         <div
           class="w-full max-w-3xl flex items-center gap-3 bg-slate-900 border border-slate-800 rounded-lg px-3 py-2 text-xs"
         >
@@ -1631,7 +1631,7 @@
         <div
           class="px-4 py-2 bg-emerald-950/50 border-t border-emerald-800/60 text-xs text-emerald-300 truncate"
         >
-          Video tersimpan di: <span class="font-mono">{videoSavedPath}</span>
+          Video saved to: <span class="font-mono">{videoSavedPath}</span>
         </div>
       {/if}
 
@@ -1642,7 +1642,7 @@
           onclick={closeVideoPreview}
           class="px-3 py-1.5 rounded-lg text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 transition cursor-pointer"
         >
-          Tutup
+          Close
         </button>
 
         <button

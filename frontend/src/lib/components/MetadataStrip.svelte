@@ -62,7 +62,7 @@
                     minWidthClass="min-w-[96px]"
                     menuWidthClass="w-32"
                     buttonClass="bg-slate-900 hover:bg-slate-800 text-slate-200 border-slate-700 hover:border-slate-600"
-                    ariaLabel="Pilih profil jaringan"
+                    ariaLabel="Select network profile"
                 />
             </div>
 

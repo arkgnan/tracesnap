@@ -34,20 +34,20 @@
     }
 
     const PALETTE = [
-        { hex: "#E11D48", name: "Merah Marun" },
+        { hex: "#E11D48", name: "Crimson" },
         { hex: "#F59E0B", name: "Amber" },
-        { hex: "#10B981", name: "Zamrud" },
-        { hex: "#2563EB", name: "Safir" },
-        { hex: "#0F172A", name: "Hitam" },
+        { hex: "#10B981", name: "Emerald" },
+        { hex: "#2563EB", name: "Sapphire" },
+        { hex: "#0F172A", name: "Black" },
     ] as const;
 
     const TEXT_BG_PALETTE = [
-        { hex: "#0F172A", name: "Hitam" },
-        { hex: "#FFFFFF", name: "Putih" },
-        { hex: "#E11D48", name: "Merah Marun" },
+        { hex: "#0F172A", name: "Black" },
+        { hex: "#FFFFFF", name: "White" },
+        { hex: "#E11D48", name: "Crimson" },
         { hex: "#F59E0B", name: "Amber" },
-        { hex: "#10B981", name: "Zamrud" },
-        { hex: "#2563EB", name: "Safir" },
+        { hex: "#10B981", name: "Emerald" },
+        { hex: "#2563EB", name: "Sapphire" },
     ] as const;
 
     const STROKE_OPTIONS = [
@@ -77,7 +77,7 @@
             activeTool === "pen",
     );
 
-    // Opsi khusus Tool Teks
+    // Text Tool specific options
     let textUseBg = $state<boolean>(true);
     let textBgColor = $state<string>("#0F172A");
     let pendingTextPos = $state<{ x: number; y: number } | null>(null);
@@ -85,7 +85,7 @@
     let textInputEl = $state<HTMLInputElement | null>(null);
     let censorColor = $state<string>("#0F172A");
 
-    // State Gambar, Undo/Redo, Seleksi, & Pan/Zoom
+    // Drawing, Undo/Redo, Selection, & Pan/Zoom State
     let shapes = $state<DrawShape[]>([]);
     let redoStack = $state<DrawShape[]>([]);
     let currentShape = $state<DrawShape | null>(null);
@@ -338,7 +338,7 @@
     }
 
     function handlePointerDown(e: PointerEvent) {
-        // Ctrl + Drag atau Klik Tengah Mouse -> Panning kanvas
+        // Ctrl + Drag or Middle Mouse Click -> Pan canvas
         if (e.button === 1 || e.ctrlKey || ctrlPressed) {
             isPanning = true;
             panStart = { x: e.clientX - panX, y: e.clientY - panY };
@@ -629,12 +629,12 @@
 </script>
 
 <div class="flex flex-col gap-2 w-full items-center text-left">
-    <!-- Baris 1 Toolbar: Deretan Alat di Kiri + Undo / Redo / Reset Sebaris di Kanan -->
+    <!-- Row 1 Toolbar: Tools on Left + Undo / Redo / Reset Inline on Right -->
     <div
         class="flex items-center justify-between gap-2 w-full bg-slate-900 border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs overflow-x-auto"
     >
         <div class="flex items-center gap-1 shrink-0">
-            {#each [{ id: "select", label: "Select (V)" }, { id: "rect", label: "Rectangle (R)" }, { id: "arrow", label: "Arrow (A)" }, { id: "highlighter", label: "Highlighter (H)" }, { id: "pen", label: "Pen (P)" }, { id: "text", label: "Text (T)" }, { id: "blur", label: "Blur (B)" }, { id: "censor", label: "Sensor (S)" }] as t}
+            {#each [{ id: "select", label: "Select (V)" }, { id: "rect", label: "Rectangle (R)" }, { id: "arrow", label: "Arrow (A)" }, { id: "highlighter", label: "Highlighter (H)" }, { id: "pen", label: "Pen (P)" }, { id: "text", label: "Text (T)" }, { id: "blur", label: "Blur (B)" }, { id: "censor", label: "Censor (S)" }] as t}
                 <button
                     onclick={() => {
                         activeTool = t.id as Tool;
@@ -650,7 +650,7 @@
             {/each}
         </div>
 
-        <!-- Undo / Redo / Reset di ujung kanan baris atas -->
+        <!-- Undo / Redo / Reset at right end of top row -->
         <div class="flex items-center gap-1 shrink-0">
             <button
                 onclick={handleUndo}
@@ -682,7 +682,7 @@
         </div>
     </div>
 
-    <!-- Baris 2 (Sub-Toolbar Kontekstual: Warna, Ketebalan, Opsi Teks, atau Warna Sensor) -->
+    <!-- Row 2 (Contextual Sub-Toolbar: Color, Stroke, Text Options, or Censor Color) -->
     {#if showColorPicker || showStrokePicker || activeTool === "text" || activeTool === "censor"}
         <div
             class="flex flex-wrap items-center justify-between gap-2 w-full bg-slate-900/90 border border-slate-800 rounded-lg px-3 py-1 text-xs"
@@ -763,7 +763,7 @@
                 {#if activeTool === "censor"}
                     <div class="flex items-center gap-2">
                         <span class="text-slate-300 font-medium">
-                            Warna Sensor:
+                            Censor Color:
                         </span>
                         <div class="flex items-center gap-1.5">
                             {#each TEXT_BG_PALETTE as col}
@@ -785,27 +785,27 @@
 
             {#if activeTool === "text"}
                 <span class="text-[11px] text-slate-400 truncate">
-                    Klik gambar untuk mengetik • Enter untuk tempel
+                    Click image to type • Enter to place
                 </span>
             {:else if activeTool === "censor"}
                 <span class="text-[11px] text-slate-400 truncate">
-                    Seret area untuk menutupi elemen sensitif secara solid
+                    Drag area to solidly cover sensitive elements
                 </span>
             {/if}
         </div>
     {/if}
 
-    <!-- Input Teks Inline saat User Mengklik Kanvas dengan Tool Teks (T) -->
+    <!-- Inline Text Input when User Clicks Canvas with Text Tool (T) -->
     {#if pendingTextPos}
         <div
             class="flex items-center gap-2 w-full bg-slate-900 border border-sky-500/60 rounded-lg px-3 py-1.5 text-xs"
         >
-            <span class="text-sky-400 font-semibold shrink-0">Label Teks:</span>
+            <span class="text-sky-400 font-semibold shrink-0">Text Label:</span>
             <input
                 bind:this={textInputEl}
                 type="text"
                 bind:value={pendingTextInput}
-                placeholder="Ketik catatan bug lalu tekan Enter..."
+                placeholder="Type bug note then press Enter..."
                 onkeydown={(e) => {
                     if (e.key === "Enter") {
                         e.preventDefault();
@@ -820,18 +820,18 @@
                 onclick={commitPendingText}
                 class="px-3 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-white font-medium cursor-pointer"
             >
-                Tempel Teks
+                Place Text
             </button>
             <button
                 onclick={() => (pendingTextPos = null)}
                 class="px-2 py-1 rounded bg-slate-800 text-slate-300 cursor-pointer"
             >
-                Batal
+                Cancel
             </button>
         </div>
     {/if}
 
-    <!-- Viewport Kanvas dengan Zoom di Bawah Kiri & Panduan di Bawah Kanan -->
+    <!-- Canvas Viewport with Zoom at Bottom Left & Guide at Bottom Right -->
     <div
         onwheel={handleWheel}
         class="w-full h-[50vh] overflow-hidden rounded-lg border border-slate-700 bg-slate-950 flex items-center justify-center relative select-none"
@@ -854,7 +854,7 @@
             ></canvas>
         </div>
 
-        <!-- Kontrol Zoom di Pojok Bawah Kiri -->
+        <!-- Zoom Controls at Bottom Left -->
         <div
             class="absolute bottom-2 left-2 flex items-center gap-1 px-1.5 py-1 rounded-md bg-slate-900/90 border border-slate-800 text-xs shadow-lg"
         >
@@ -887,11 +887,11 @@
             </button>
         </div>
 
-        <!-- Panduan Shortcut di Pojok Bawah Kanan -->
+        <!-- Shortcut Guide at Bottom Right -->
         <div
             class="absolute bottom-2 right-2 px-2.5 py-1 rounded-md bg-slate-900/85 border border-slate-800 text-[10px] text-slate-400 pointer-events-none"
         >
-            Ctrl + Scroll untuk Zoom • Select (V) / Ctrl + Drag untuk Geser
+            Ctrl + Scroll to Zoom • Select (V) / Ctrl + Drag to Pan
         </div>
     </div>
 </div>
