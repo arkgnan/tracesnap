@@ -9,6 +9,7 @@ type Adapter interface {
 	Connect(target TargetInfo, handlers EventHandlers) error
 	Close() error
 	SetNetworkCondition(profile string) error
+	SetViewportOverride(width, height int, dpr float64, mobile bool) (ViewportMetrics, error)
 	ClearSiteData() error
 	CaptureScreenshot() (string, error)
 	StartScreencast(opts ScreencastOptions, onFrame func(jpegData []byte)) error
@@ -141,6 +142,16 @@ func (m *SessionManager) SetNetworkCondition(profile string) error {
 		return fmt.Errorf("tidak ada sesi browser aktif")
 	}
 	return adapter.SetNetworkCondition(profile)
+}
+
+func (m *SessionManager) SetViewportOverride(width, height int, dpr float64, mobile bool) (ViewportMetrics, error) {
+	m.mu.Lock()
+	adapter := m.active
+	m.mu.Unlock()
+	if adapter == nil {
+		return ViewportMetrics{}, fmt.Errorf("tidak ada sesi browser aktif")
+	}
+	return adapter.SetViewportOverride(width, height, dpr, mobile)
 }
 
 func (m *SessionManager) ClearSiteData() error {

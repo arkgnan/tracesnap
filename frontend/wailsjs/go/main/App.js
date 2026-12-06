@@ -154,6 +154,10 @@ export function SelectDOMElementBySelector(arg1) {
   return window['go']['main']['App']['SelectDOMElementBySelector'](arg1);
 }
 
+export function SetDesktopViewport(arg1, arg2, arg3, arg4) {
+  return window['go']['main']['App']['SetDesktopViewport'](arg1, arg2, arg3, arg4);
+}
+
 export function SetNetworkCondition(arg1) {
   return window['go']['main']['App']['SetNetworkCondition'](arg1);
 }

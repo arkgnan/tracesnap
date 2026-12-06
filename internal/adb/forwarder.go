@@ -23,8 +23,9 @@ type TunnelInfo struct {
 }
 
 type activeTunnel struct {
-	info   TunnelInfo
-	server *http.Server
+	info      TunnelInfo
+	server    *http.Server
+	transport *http.Transport
 }
 
 type Forwarder struct {
@@ -120,10 +121,11 @@ func (f *Forwarder) ForwardDomain(serial, rawTargetURL string, targetBrowser str
 	mobileHost := fmt.Sprintf("localhost:%d", localPort)
 	mobileURL := fmt.Sprintf("http://%s", mobileHost)
 
-	proxy := httputil.NewSingleHostReverseProxy(parsed)
-	proxy.Transport = &http.Transport{
+	transport := &http.Transport{
 		TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
 	}
+	proxy := httputil.NewSingleHostReverseProxy(parsed)
+	proxy.Transport = transport
 
 	origDirector := proxy.Director
 	proxy.Director = func(req *http.Request) {
@@ -140,13 +142,11 @@ func (f *Forwarder) ForwardDomain(serial, rawTargetURL string, targetBrowser str
 			loc = strings.ReplaceAll(loc, "http://"+parsed.Host, mobileURL)
 			resp.Header.Set("Location", loc)
 		}
-		// Hapus atribut Domain & Secure pada Set-Cookie agar sesi login Laravel tetap jalan di HTTP localhost
+		// Hapus atribut Domain & Secure serta ubah SameSite=None -> Lax agar sesi login tetap jalan di HTTP localhost
 		if cookies := resp.Header.Values("Set-Cookie"); len(cookies) > 0 {
 			resp.Header.Del("Set-Cookie")
 			for _, c := range cookies {
-				cleaned := strings.ReplaceAll(c, "; Secure", "")
-				cleaned = strings.ReplaceAll(cleaned, "; secure", "")
-				resp.Header.Add("Set-Cookie", cleaned)
+				resp.Header.Add("Set-Cookie", sanitizeSetCookieForLocalhost(c))
 			}
 		}
 		return nil
@@ -179,7 +179,7 @@ func (f *Forwarder) ForwardDomain(serial, rawTargetURL string, targetBrowser str
 	}
 
 	f.mu.Lock()
-	f.tunnels[id] = &activeTunnel{info: info, server: srv}
+	f.tunnels[id] = &activeTunnel{info: info, server: srv, transport: transport}
 	f.mu.Unlock()
 
 	f.openURLOnDevice(activeSerial, mobileURL, targetBrowser)
@@ -213,8 +213,39 @@ func (f *Forwarder) StopTunnel(id string) error {
 		defer cancel()
 		_ = t.server.Shutdown(ctx)
 	}
+	if t.transport != nil {
+		t.transport.CloseIdleConnections()
+	}
 	f.client.RemoveReversePort(t.info.Serial, t.info.LocalPort)
 	return nil
+}
+
+func sanitizeSetCookieForLocalhost(raw string) string {
+	parts := strings.Split(raw, ";")
+	if len(parts) == 0 {
+		return raw
+	}
+	kept := make([]string, 0, len(parts))
+	kept = append(kept, strings.TrimSpace(parts[0]))
+	for _, attr := range parts[1:] {
+		trimmed := strings.TrimSpace(attr)
+		if trimmed == "" {
+			continue
+		}
+		lower := strings.ToLower(trimmed)
+		if lower == "secure" || strings.HasPrefix(lower, "domain=") {
+			continue
+		}
+		if strings.HasPrefix(lower, "samesite=") {
+			val := strings.TrimSpace(lower[len("samesite="):])
+			if val == "none" {
+				kept = append(kept, "SameSite=Lax")
+				continue
+			}
+		}
+		kept = append(kept, trimmed)
+	}
+	return strings.Join(kept, "; ")
 }
 
 func (f *Forwarder) StopAll() {

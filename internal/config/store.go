@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 )
@@ -78,18 +79,40 @@ func NewStore() (*Store, error) {
 				_ = os.WriteFile(s.configPath+".bak", raw, 0o644)
 			}
 		}
+		// First-run tidak menampilkan modal/drawer penghalang (Zero Splash Spec 5.1);
+		// What's New hanya tampil otomatis saat versi binary naik di masa depan.
+		s.cfg.LastSeenVersion = AppVersion
 		_ = s.saveLocked()
 	}
 
 	return s, nil
 }
 
-// resolveConfigLocation memeriksa apakah folder ./data berada di sebelah executable (Mode Portable)
-func resolveConfigLocation() (configPath string, dataDir string, isPortable bool) {
+func resolvePortableHostDir() (string, error) {
+	if runtime.GOOS == "linux" {
+		if appImage := strings.TrimSpace(os.Getenv("APPIMAGE")); appImage != "" {
+			return filepath.Dir(appImage), nil
+		}
+	}
 	exePath, err := os.Executable()
-	if err == nil {
-		exeDir := filepath.Dir(exePath)
-		portableDataDir := filepath.Join(exeDir, "data")
+	if err != nil {
+		return "", err
+	}
+	if resolved, symErr := filepath.EvalSymlinks(exePath); symErr == nil && resolved != "" {
+		exePath = resolved
+	}
+	if runtime.GOOS == "darwin" {
+		if idx := strings.Index(exePath, ".app/Contents/MacOS/"); idx != -1 {
+			return filepath.Dir(exePath[:idx+len(".app")]), nil
+		}
+	}
+	return filepath.Dir(exePath), nil
+}
+
+// resolveConfigLocation memeriksa apakah folder ./data berada di sebelah executable / AppImage / .app (Mode Portable)
+func resolveConfigLocation() (configPath string, dataDir string, isPortable bool) {
+	if hostDir, err := resolvePortableHostDir(); err == nil && hostDir != "" {
+		portableDataDir := filepath.Join(hostDir, "data")
 		if info, statErr := os.Stat(portableDataDir); statErr == nil && info.IsDir() {
 			return filepath.Join(portableDataDir, "config.json"), portableDataDir, true
 		}
@@ -205,13 +228,20 @@ func (s *Store) UpdateConfig(next AppConfig) (AppConfig, error) {
 	for i := range next.CustomBrowsers {
 		next.CustomBrowsers[i].Engine = normalizeBrowserEngine(next.CustomBrowsers[i])
 	}
-	if next.VotedFeatureIDs == nil {
-		next.VotedFeatureIDs = []string{}
-	}
 	if strings.TrimSpace(next.DefaultPreset) == "" {
 		next.DefaultPreset = "standard_1080p30"
 	}
-	s.cfg = next
+
+	// Pertahankan state komunitas/versi dari store aktif agar draft lama modal Settings
+	// tidak menimpa votedFeatureIds atau lastSeenVersion.
+	s.cfg.CustomBrowsers = next.CustomBrowsers
+	s.cfg.DefaultSaveDir = next.DefaultSaveDir
+	s.cfg.DefaultRecordingDir = next.DefaultRecordingDir
+	s.cfg.DefaultScreenshotDir = next.DefaultScreenshotDir
+	s.cfg.DefaultLogDir = next.DefaultLogDir
+	s.cfg.DefaultPreset = next.DefaultPreset
+	s.cfg.ShowcaseAlwaysOnTop = next.ShowcaseAlwaysOnTop
+
 	if err := s.saveLocked(); err != nil {
 		return s.cfg, err
 	}
@@ -253,11 +283,11 @@ func (s *Store) EnablePortableMode() (StoreInfo, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	exePath, err := os.Executable()
+	hostDir, err := resolvePortableHostDir()
 	if err != nil {
 		return StoreInfo{}, err
 	}
-	portableDataDir := filepath.Join(filepath.Dir(exePath), "data")
+	portableDataDir := filepath.Join(hostDir, "data")
 	if err := os.MkdirAll(portableDataDir, 0o755); err != nil {
 		return StoreInfo{}, err
 	}

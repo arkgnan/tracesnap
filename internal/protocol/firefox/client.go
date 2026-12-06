@@ -16,29 +16,39 @@ import (
 	"tracesnap/internal/protocol"
 )
 
-const maxRDPPacketBytes = 64 * 1024 * 1024
+const (
+	maxRDPPacketBytes    = 64 * 1024 * 1024
+	firefoxNetMarkerArg0 = "__TRACESNAP_NET__"
+)
 
 type Client struct {
-	conn       net.Conn
-	reader     *bufio.Reader
-	writeMu    sync.Mutex
-	reqMu      sync.Mutex
-	pendMu     sync.Mutex
-	pending    map[string]chan map[string]interface{}
-	evalWaitMu sync.Mutex
-	evalWait   map[string]chan map[string]interface{}
-	consoleAct string
-	tabAct     string
-	eventSeq   atomic.Int64
-	handlers   protocol.EventHandlers
-	closed     atomic.Bool
-	dom        protocol.DOMInspector
+	conn              net.Conn
+	reader            *bufio.Reader
+	writeMu           sync.Mutex
+	reqMu             sync.Mutex
+	pendMu            sync.Mutex
+	pending           map[string]chan map[string]interface{}
+	evalWaitMu        sync.Mutex
+	evalWait          map[string]chan map[string]interface{}
+	consoleAct        string
+	tabAct            string
+	screenshotAct     string
+	browsingContextID float64
+	netDedupMu        sync.Mutex
+	recentNetEmits    map[string]int64
+	rdpNetEvents      map[string]protocol.NetworkError
+	eventSeq          atomic.Int64
+	handlers          protocol.EventHandlers
+	closed            atomic.Bool
+	dom               protocol.DOMInspector
 }
 
 func NewAdapter() protocol.Adapter {
 	return &Client{
-		pending:  make(map[string]chan map[string]interface{}),
-		evalWait: make(map[string]chan map[string]interface{}),
+		pending:        make(map[string]chan map[string]interface{}),
+		evalWait:       make(map[string]chan map[string]interface{}),
+		recentNetEmits: make(map[string]int64),
+		rdpNetEvents:   make(map[string]protocol.NetworkError),
 	}
 }
 
@@ -96,11 +106,37 @@ func (c *Client) Connect(target protocol.TargetInfo, handlers protocol.EventHand
 
 	c.tabAct, _ = selectedTab["actor"].(string)
 	c.consoleAct, _ = selectedTab["consoleActor"].(string)
+	c.screenshotAct, _ = selectedTab["screenshotActor"].(string)
+	c.browsingContextID, _ = selectedTab["browsingContextID"].(float64)
+
+	// Pada Firefox 115+, actor konsol/screenshot terkadang berada di dalam descriptor getTarget
+	if (c.consoleAct == "" || c.screenshotAct == "") && c.tabAct != "" {
+		if tgtResp, tErr := c.requestTimeout(c.tabAct, "getTarget", nil, 3*time.Second); tErr == nil {
+			if frameMap, ok := tgtResp["frame"].(map[string]interface{}); ok {
+				if c.consoleAct == "" {
+					c.consoleAct, _ = frameMap["consoleActor"].(string)
+				}
+				if c.screenshotAct == "" {
+					c.screenshotAct, _ = frameMap["screenshotActor"].(string)
+				}
+				if c.browsingContextID == 0 {
+					c.browsingContextID, _ = frameMap["browsingContextID"].(float64)
+				}
+			}
+		}
+	}
+
+	if c.screenshotAct == "" {
+		if rootDesc, rErr := c.requestTimeout("root", "getRoot", nil, 2*time.Second); rErr == nil {
+			c.screenshotAct, _ = rootDesc["screenshotActor"].(string)
+		}
+	}
 
 	if c.consoleAct != "" {
 		_, _ = c.requestTimeout(c.consoleAct, "startListeners", map[string]interface{}{
 			"listeners": []string{"ConsoleAPI", "PageError", "NetworkActivity"},
 		}, 4*time.Second)
+		go c.installNetworkTelemetryHook()
 	}
 
 	return nil
@@ -245,13 +281,16 @@ func (c *Client) readLoop() {
 			}
 		}
 
-		if pktType == "consoleAPICall" || pktType == "pageError" || pktType == "networkEvent" {
+		if pktType == "consoleAPICall" || pktType == "pageError" || pktType == "networkEvent" || pktType == "networkEventUpdate" {
 			c.handleAsyncEvent(pktType, pkt)
 			continue
 		}
 
-		// Abaikan event navigasi asinkron agar tidak dianggap balasan RPC
+		// Pasang ulang hook jaringan saat navigasi tab baru tanpa menganggapnya balasan RPC
 		if pktType == "tabNavigated" || pktType == "frameUpdate" || pktType == "newGlobal" {
+			if pktType == "tabNavigated" || pktType == "newGlobal" {
+				go c.installNetworkTelemetryHook()
+			}
 			continue
 		}
 
@@ -267,24 +306,76 @@ func (c *Client) readLoop() {
 	}
 }
 
+func (c *Client) emitDedupNetworkError(ne protocol.NetworkError) {
+	if c.handlers.OnNetworkError == nil {
+		return
+	}
+	now := time.Now().UnixMilli()
+	sig := fmt.Sprintf("%s|%s|%d", ne.Method, ne.URL, ne.Status)
+
+	c.netDedupMu.Lock()
+	if prevTs, exists := c.recentNetEmits[sig]; exists && now-prevTs < 600 {
+		c.netDedupMu.Unlock()
+		return
+	}
+	if len(c.recentNetEmits) > 256 {
+		c.recentNetEmits = make(map[string]int64)
+	}
+	c.recentNetEmits[sig] = now
+	c.netDedupMu.Unlock()
+
+	if ne.ID == "" {
+		ne.ID = fmt.Sprintf("ff-net-%d-%d", now, c.eventSeq.Add(1))
+	}
+	if ne.Timestamp == 0 {
+		ne.Timestamp = now
+	}
+	c.handlers.OnNetworkError(ne)
+}
+
 func (c *Client) handleAsyncEvent(pktType string, pkt map[string]interface{}) {
 	switch pktType {
 	case "consoleAPICall":
+		msgObj, _ := pkt["message"].(map[string]interface{})
+		args, _ := msgObj["arguments"].([]interface{})
+
+		// Intersep sinyal telemetri jaringan internal agar tidak tampil sebagai log user
+		if len(args) >= 2 && fmt.Sprintf("%v", args[0]) == firefoxNetMarkerArg0 {
+			rawPayload := ""
+			switch v := args[1].(type) {
+			case string:
+				rawPayload = v
+			case map[string]interface{}:
+				if s, ok := v["initial"].(string); ok {
+					rawPayload = s
+				}
+			}
+			if rawPayload != "" {
+				var ne protocol.NetworkError
+				if json.Unmarshal([]byte(rawPayload), &ne) == nil && ne.URL != "" {
+					c.emitDedupNetworkError(ne)
+				}
+			}
+			return
+		}
+
 		if c.handlers.OnConsole == nil {
 			return
 		}
-		msgObj, _ := pkt["message"].(map[string]interface{})
 		level, _ := msgObj["level"].(string)
 		if level == "warn" {
 			level = "warning"
 		}
 		filename, _ := msgObj["filename"].(string)
 		lineNum, _ := msgObj["lineNumber"].(float64)
-		args, _ := msgObj["arguments"].([]interface{})
 
 		parts := make([]string, 0, len(args))
 		for _, a := range args {
 			if gm, ok := a.(map[string]interface{}); ok {
+				if initStr, hasInit := gm["initial"].(string); hasInit {
+					parts = append(parts, initStr)
+					continue
+				}
 				if cls, hasCls := gm["class"].(string); hasCls {
 					parts = append(parts, fmt.Sprintf("[%s]", cls))
 					continue
@@ -319,7 +410,179 @@ func (c *Client) handleAsyncEvent(pktType string, pkt map[string]interface{}) {
 			Line:      int(lineNum),
 			Timestamp: time.Now().UnixMilli(),
 		})
+
+	case "networkEvent":
+		evAct, _ := pkt["eventActor"].(map[string]interface{})
+		actorID, _ := evAct["actor"].(string)
+		urlStr, _ := evAct["url"].(string)
+		method, _ := evAct["method"].(string)
+		if actorID == "" || urlStr == "" {
+			return
+		}
+		c.netDedupMu.Lock()
+		if len(c.rdpNetEvents) > 256 {
+			c.rdpNetEvents = make(map[string]protocol.NetworkError)
+		}
+		c.rdpNetEvents[actorID] = protocol.NetworkError{
+			ID:        actorID,
+			Method:    method,
+			URL:       urlStr,
+			Timestamp: time.Now().UnixMilli(),
+		}
+		c.netDedupMu.Unlock()
+
+	case "networkEventUpdate":
+		fromActor, _ := pkt["from"].(string)
+		updType, _ := pkt["updateType"].(string)
+		if fromActor == "" || updType != "responseStart" {
+			return
+		}
+		respObj, _ := pkt["response"].(map[string]interface{})
+		statusStr, _ := respObj["status"].(string)
+		statusCode, _ := strconv.Atoi(statusStr)
+		if statusCode == 0 {
+			if stFloat, ok := respObj["status"].(float64); ok {
+				statusCode = int(stFloat)
+			}
+		}
+		if statusCode < 400 {
+			c.netDedupMu.Lock()
+			delete(c.rdpNetEvents, fromActor)
+			c.netDedupMu.Unlock()
+			return
+		}
+		statusTxt, _ := respObj["statusText"].(string)
+		waitMs, _ := respObj["waitingTime"].(float64)
+
+		c.netDedupMu.Lock()
+		tracked, ok := c.rdpNetEvents[fromActor]
+		delete(c.rdpNetEvents, fromActor)
+		c.netDedupMu.Unlock()
+		if !ok {
+			return
+		}
+		tracked.Status = statusCode
+		tracked.StatusText = statusTxt
+		tracked.DurationMs = int64(waitMs)
+		c.emitDedupNetworkError(tracked)
 	}
+}
+
+func (c *Client) installNetworkTelemetryHook() {
+	if c.closed.Load() || c.consoleAct == "" {
+		return
+	}
+	const hookScript = `(() => {
+		if (window.__traceSnapFFNetHook) return 'already';
+		window.__traceSnapFFNetHook = true;
+		const MARKER = '__TRACESNAP_NET__';
+		const MAX_BODY = 262144;
+
+		const emitErr = (payload) => {
+			try { console.debug(MARKER, JSON.stringify(payload)); } catch (_) {}
+		};
+
+		const origFetch = window.fetch;
+		if (typeof origFetch === 'function') {
+			window.fetch = async function(input, init) {
+				const started = performance.now();
+				let url = typeof input === 'string' ? input : (input && input.url ? input.url : String(input));
+				let method = (init && init.method) || (input && input.method) || 'GET';
+				method = String(method).toUpperCase();
+				const reqHeaders = {};
+				try {
+					const hSrc = (init && init.headers) || (input && input.headers);
+					if (hSrc) new Headers(hSrc).forEach((v, k) => { reqHeaders[k] = v; });
+				} catch (_) {}
+				const reqPayload = init && typeof init.body === 'string' ? init.body.slice(0, 65536) : '';
+
+				try {
+					const resp = await origFetch.apply(this, arguments);
+					if (resp.status >= 400) {
+						const respHeaders = {};
+						try { resp.headers.forEach((v, k) => { respHeaders[k] = v; }); } catch (_) {}
+						let respBody = '';
+						try {
+							const txt = await resp.clone().text();
+							respBody = txt.length > MAX_BODY ? txt.slice(0, MAX_BODY) + '\n...[truncated]' : txt;
+						} catch (_) {}
+						emitErr({
+							method,
+							url,
+							status: resp.status,
+							statusText: resp.statusText || 'HTTP Error',
+							durationMs: Math.round(performance.now() - started),
+							requestHeaders: reqHeaders,
+							requestPayload: reqPayload,
+							responseHeaders: respHeaders,
+							responseBody: respBody,
+							timestamp: Date.now()
+						});
+					}
+					return resp;
+				} catch (err) {
+					emitErr({
+						method,
+						url,
+						status: 0,
+						statusText: err && err.message ? err.message : 'Network / CORS Error',
+						durationMs: Math.round(performance.now() - started),
+						requestHeaders: reqHeaders,
+						requestPayload: reqPayload,
+						timestamp: Date.now()
+					});
+					throw err;
+				}
+			};
+		}
+
+		const OrigXHR = window.XMLHttpRequest;
+		if (OrigXHR && OrigXHR.prototype) {
+			const origOpen = OrigXHR.prototype.open;
+			const origSetHeader = OrigXHR.prototype.setRequestHeader;
+			const origSend = OrigXHR.prototype.send;
+
+			OrigXHR.prototype.open = function(method, url) {
+				this.__tsMeta = { method: String(method || 'GET').toUpperCase(), url: String(url || ''), headers: {} };
+				return origOpen.apply(this, arguments);
+			};
+			OrigXHR.prototype.setRequestHeader = function(k, v) {
+				if (this.__tsMeta) this.__tsMeta.headers[k] = String(v);
+				return origSetHeader.apply(this, arguments);
+			};
+			OrigXHR.prototype.send = function(body) {
+				const meta = this.__tsMeta;
+				if (meta) {
+					meta.started = performance.now();
+					meta.payload = typeof body === 'string' ? body.slice(0, 65536) : '';
+					this.addEventListener('loadend', () => {
+						if (this.status >= 400 || this.status === 0) {
+							let respBody = '';
+							try {
+								if (!this.responseType || this.responseType === 'text') {
+									respBody = (this.responseText || '').slice(0, MAX_BODY);
+								}
+							} catch (_) {}
+							emitErr({
+								method: meta.method,
+								url: this.responseURL || meta.url,
+								status: this.status,
+								statusText: this.statusText || (this.status === 0 ? 'XHR Network / CORS Error' : 'HTTP Error'),
+								durationMs: Math.round(performance.now() - meta.started),
+								requestHeaders: meta.headers,
+								requestPayload: meta.payload,
+								responseBody: respBody,
+								timestamp: Date.now()
+							});
+						}
+					});
+				}
+				return origSend.apply(this, arguments);
+			};
+		}
+		return 'installed';
+	})()`
+	_, _ = c.evalJSTimeout(hookScript, 3*time.Second)
 }
 
 func (c *Client) SetNetworkCondition(profile string) error {
@@ -329,6 +592,13 @@ func (c *Client) SetNetworkCondition(profile string) error {
 	return fmt.Errorf("network throttling is currently supported on Chromium (CDP) sessions only")
 }
 
+func (c *Client) SetViewportOverride(width, height int, dpr float64, mobile bool) (protocol.ViewportMetrics, error) {
+	if width > 0 && height > 0 {
+		_, _ = c.evalJS(fmt.Sprintf(`(() => { try { window.resizeTo(%d, %d); } catch (_) {} return 'ok'; })()`, width, height))
+	}
+	return c.GetMetadata()
+}
+
 func (c *Client) ClearSiteData() error {
 	_, err := c.evalJS(`(async () => {
 		localStorage.clear();
@@ -336,6 +606,15 @@ func (c *Client) ClearSiteData() error {
 		document.cookie.split(";").forEach(c => {
 			document.cookie = c.replace(/^ +/, "").replace(/=.*/, "=;expires=" + new Date(0).toUTCString() + ";path=/");
 		});
+		if (window.indexedDB && typeof indexedDB.databases === "function") {
+			try {
+				const dbs = await indexedDB.databases();
+				await Promise.all(dbs.map(db => db && db.name ? new Promise(res => {
+					const r = indexedDB.deleteDatabase(db.name);
+					r.onsuccess = r.onerror = r.onblocked = () => res(true);
+				}) : Promise.resolve()));
+			} catch (_) {}
+		}
 		if (window.caches) {
 			const keys = await caches.keys();
 			await Promise.all(keys.map(k => caches.delete(k)));
@@ -345,8 +624,114 @@ func (c *Client) ClearSiteData() error {
 	return err
 }
 
+func extractBase64PNG(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	if idx := strings.Index(raw, "base64,"); idx != -1 {
+		return raw[idx+len("base64,"):]
+	}
+	return raw
+}
+
 func (c *Client) CaptureScreenshot() (string, error) {
-	return "", fmt.Errorf("direct screenshot on Firefox [Beta] is not supported via RDP yet; use Chromium or desktop capture")
+	// 1. Jalur utama: native Firefox RDP screenshotActor
+	if c.screenshotAct != "" {
+		captureArgs := map[string]interface{}{
+			"fullpage": false,
+		}
+		if c.browsingContextID > 0 {
+			captureArgs["browsingContextID"] = c.browsingContextID
+		}
+		for _, payload := range []map[string]interface{}{
+			{"args": captureArgs},
+			{"fullpage": false},
+		} {
+			resp, err := c.requestTimeout(c.screenshotAct, "capture", payload, 8*time.Second)
+			if err != nil {
+				continue
+			}
+			if valStr, ok := resp["value"].(string); ok {
+				if b64 := extractBase64PNG(valStr); b64 != "" {
+					return b64, nil
+				}
+			}
+			if valMap, ok := resp["value"].(map[string]interface{}); ok {
+				if dataStr, ok := valMap["data"].(string); ok {
+					if b64 := extractBase64PNG(dataStr); b64 != "" {
+						return b64, nil
+					}
+				}
+				// Jika nilai berupa longStringActor pada gambar beresolusi besar
+				if lsActor, ok := valMap["actor"].(string); ok && lsActor != "" {
+					initStr, _ := valMap["initial"].(string)
+					lengthFloat, _ := valMap["length"].(float64)
+					fullStr := initStr
+					if int(lengthFloat) > len(initStr) {
+						if subResp, sErr := c.requestTimeout(lsActor, "substring", map[string]interface{}{
+							"start": len(initStr),
+							"end":   int(lengthFloat),
+						}, 8*time.Second); sErr == nil {
+							if rest, ok := subResp["substring"].(string); ok {
+								fullStr += rest
+							}
+						}
+					}
+					if b64 := extractBase64PNG(fullStr); b64 != "" {
+						return b64, nil
+					}
+				}
+			}
+		}
+	}
+
+	// 2. Jalur fallback: render viewport DOM aktif ke HTML5 Canvas (SVG foreignObject)
+	const domSnapshotScript = `(async () => {
+		const w = Math.max(320, window.innerWidth || 1280);
+		const h = Math.max(240, window.innerHeight || 720);
+		const dpr = Math.min(2, window.devicePixelRatio || 1);
+		const canvas = document.createElement('canvas');
+		canvas.width = Math.round(w * dpr);
+		canvas.height = Math.round(h * dpr);
+		const ctx = canvas.getContext('2d');
+		ctx.scale(dpr, dpr);
+
+		const bg = getComputedStyle(document.body || document.documentElement).backgroundColor;
+		ctx.fillStyle = (!bg || bg === 'rgba(0, 0, 0, 0)' || bg === 'transparent') ? '#ffffff' : bg;
+		ctx.fillRect(0, 0, w, h);
+
+		const clone = document.documentElement.cloneNode(true);
+		clone.querySelectorAll('script, iframe, link[rel="preload"]').forEach(n => n.remove());
+		clone.querySelectorAll('img').forEach(img => {
+			const src = img.getAttribute('src') || '';
+			if (src && !src.startsWith('data:')) img.removeAttribute('src');
+		});
+		const xhtml = new XMLSerializer().serializeToString(clone);
+		const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="' + w + '" height="' + h + '">' +
+			'<foreignObject width="100%" height="100%">' +
+			'<div xmlns="http://www.w3.org/1999/xhtml" style="transform:translate(' + (-window.scrollX) + 'px,' + (-window.scrollY) + 'px);">' +
+			xhtml + '</div></foreignObject></svg>';
+
+		const url = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
+		await new Promise((resolve) => {
+			const img = new Image();
+			img.onload = () => { try { ctx.drawImage(img, 0, 0, w, h); } catch (_) {} resolve(true); };
+			img.onerror = () => resolve(false);
+			img.src = url;
+		});
+		return canvas.toDataURL('image/png');
+	})()`
+
+	rawDataURL, err := c.evalJSTimeout(domSnapshotScript, 8*time.Second)
+	if err != nil {
+		return "", fmt.Errorf("Firefox screenshot capture failed: %w", err)
+	}
+	b64 := extractBase64PNG(rawDataURL)
+	if b64 == "" {
+		return "", fmt.Errorf("Firefox screenshot returned empty image")
+	}
+	return b64, nil
 }
 
 func (c *Client) StartScreencast(opts protocol.ScreencastOptions, onFrame func(jpegData []byte)) error {

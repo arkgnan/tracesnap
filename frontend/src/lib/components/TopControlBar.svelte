@@ -3,6 +3,7 @@
 
     interface Props {
         appVersion: string;
+        workspaceMode: "split" | "mobile" | "desktop";
         isRecording: boolean;
         isStopping: boolean;
         recordingSeconds: number;
@@ -15,6 +16,7 @@
         capturing: boolean;
         loadingDevices: boolean;
         hasUnreadWhatsNew: boolean;
+        onWorkspaceModeChange: (mode: "split" | "mobile" | "desktop") => void;
         onPresetChange: (val: string) => void;
         onStartRecord: (mode: "desktop" | "mobile", serial?: string) => void;
         onStopRecord: () => void;
@@ -27,6 +29,7 @@
 
     let {
         appVersion,
+        workspaceMode,
         isRecording,
         isStopping,
         recordingSeconds,
@@ -39,6 +42,7 @@
         capturing,
         loadingDevices,
         hasUnreadWhatsNew,
+        onWorkspaceModeChange,
         onPresetChange,
         onStartRecord,
         onStopRecord,
@@ -76,6 +80,28 @@
                 ></span>
             {/if}
         </button>
+
+        <!-- Segmented Mode Switch [Split | Mobile | Desktop] (Spec 5.2 Zone A) -->
+        <div
+            class="inline-flex items-center p-0.5 rounded-lg bg-slate-950 border border-slate-800 text-[11px]"
+            role="group"
+            aria-label="Workspace mode"
+        >
+            {#each [{ id: "split", label: "Split" }, { id: "mobile", label: "Mobile" }, { id: "desktop", label: "Desktop" }] as item (item.id)}
+                <button
+                    onclick={() =>
+                        onWorkspaceModeChange(
+                            item.id as "split" | "mobile" | "desktop",
+                        )}
+                    class="px-2 py-0.5 rounded-md font-medium transition cursor-pointer {workspaceMode ===
+                    item.id
+                        ? 'bg-sky-500/25 text-sky-300'
+                        : 'text-slate-400 hover:text-slate-200'}"
+                >
+                    {item.label}
+                </button>
+            {/each}
+        </div>
     </div>
 
     <div class="flex flex-wrap items-center gap-2">

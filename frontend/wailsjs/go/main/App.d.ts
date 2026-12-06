@@ -84,6 +84,8 @@ export function ScanLocalDevPorts():Promise<Array<number>>;
 
 export function SelectDOMElementBySelector(arg1:string):Promise<protocol.DOMElementState>;
 
+export function SetDesktopViewport(arg1:number,arg2:number,arg3:number,arg4:boolean):Promise<protocol.ViewportMetrics>;
+
 export function SetNetworkCondition(arg1:string):Promise<void>;
 
 export function StartDOMPicker():Promise<void>;

@@ -3,7 +3,9 @@ package media
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/base64"
+	"encoding/hex"
 	"fmt"
 	"image/jpeg"
 	"io"
@@ -145,10 +147,22 @@ type RecorderManager struct {
 	cachedEnc        *EncoderInfo
 	onUnexpectedStop func(reason string)
 
-	previewAddr string
-	previewOnce sync.Once
-	previewFile string
-	previewMu   sync.RWMutex
+	previewAddr   string
+	previewToken  string
+	previewSrv    *http.Server
+	previewOnce   sync.Once
+	previewFile   string
+	previewMu     sync.RWMutex
+	frameCancelMu sync.Mutex
+	frameCancel   context.CancelFunc
+}
+
+func randomPreviewToken() string {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return fmt.Sprintf("ts-%d", time.Now().UnixNano())
+	}
+	return hex.EncodeToString(b[:])
 }
 
 func (r *RecorderManager) SetScreencastSource(src ScreencastSource) {
@@ -168,9 +182,10 @@ func NewRecorderManager(ffmpegPath, scrcpyPath, adbPath string) *RecorderManager
 	// Deteksi encoder dijalankan secara lazy (saat GetActiveEncoder / StartRecording)
 	// agar startup jendela utama tetap instan (< 800 ms).
 	return &RecorderManager{
-		ffmpegPath: ffmpegPath,
-		scrcpyPath: scrcpyPath,
-		adbPath:    adbPath,
+		ffmpegPath:   ffmpegPath,
+		scrcpyPath:   scrcpyPath,
+		adbPath:      adbPath,
+		previewToken: randomPreviewToken(),
 	}
 }
 
@@ -763,28 +778,29 @@ func (r *RecorderManager) buildPipeWirePortalCmd(
 
 	childFD := 3
 
+	evenH := max(2, (spec.Height/2)*2)
 	var encoderChain string
 	var label string
 
 	switch {
 	case enc.IsHardware && hasPlugin("vah264enc"):
 		encoderChain = fmt.Sprintf(
-			"videoconvert ! videoscale ! video/x-raw,height=%d ! vah264enc bitrate=%s key-int-max=%d ! h264parse ! video/x-h264,stream-format=byte-stream",
-			spec.Height, bitrateKbps, spec.FPS*2,
+			"videoconvert ! videoscale ! video/x-raw,width=(int)[2,4096,2],height=%d ! vah264enc bitrate=%s key-int-max=%d ! h264parse ! video/x-h264,stream-format=byte-stream",
+			evenH, bitrateKbps, spec.FPS*2,
 		)
 		label = "PipeWire Portal + VA-H264 (HW)"
 
 	case enc.IsHardware && hasPlugin("vaapih264enc"):
 		encoderChain = fmt.Sprintf(
-			"videoconvert ! videoscale ! video/x-raw,height=%d ! vaapipostproc ! vaapih264enc bitrate=%s rate-control=cbr keyframe-period=%d ! h264parse ! video/x-h264,stream-format=byte-stream",
-			spec.Height, bitrateKbps, spec.FPS*2,
+			"videoconvert ! videoscale ! video/x-raw,width=(int)[2,4096,2],height=%d ! vaapipostproc ! vaapih264enc bitrate=%s rate-control=cbr keyframe-period=%d ! h264parse ! video/x-h264,stream-format=byte-stream",
+			evenH, bitrateKbps, spec.FPS*2,
 		)
 		label = "PipeWire Portal + VAAPI (HW)"
 
 	case hasPlugin("x264enc"):
 		encoderChain = fmt.Sprintf(
-			"videoconvert ! videoscale ! video/x-raw,format=I420,height=%d ! x264enc speed-preset=veryfast tune=zerolatency bitrate=%s key-int-max=%d ! h264parse ! video/x-h264,stream-format=byte-stream",
-			spec.Height, bitrateKbps, spec.FPS*2,
+			"videoconvert ! videoscale ! video/x-raw,format=I420,width=(int)[2,4096,2],height=%d ! x264enc speed-preset=veryfast tune=zerolatency bitrate=%s key-int-max=%d ! h264parse ! video/x-h264,stream-format=byte-stream",
+			evenH, bitrateKbps, spec.FPS*2,
 		)
 		label = "PipeWire Portal + x264"
 
@@ -792,9 +808,10 @@ func (r *RecorderManager) buildPipeWirePortalCmd(
 		return nil, "", fmt.Errorf("tidak ada encoder H.264 GStreamer (vah264enc / vaapih264enc / x264enc) yang tersedia")
 	}
 
-	// -use_wallclock_as_timestamps 1 menjaga durasi video akurat sesuai waktu rekaman nyata
+	// Subshell ffmpeg mengabaikan SIGINT (trap '' INT) agar gst-launch -e mengirim EOS bersih ke pipe:0
+	// sehingga FFmpeg sempat menulis atom moov (+faststart) sebelum keluar.
 	gstCmdStr := fmt.Sprintf(
-		`%s -q -e pipewiresrc fd=%d path=%d do-timestamp=true keepalive-time=1000 ! queue max-size-buffers=2 leaky=downstream ! videorate ! video/x-raw,framerate=%d/1 ! %s ! fdsink fd=1 | %s -y -hide_banner -loglevel error -use_wallclock_as_timestamps 1 -f h264 -i pipe:0 -c:v copy -movflags +faststart %q`,
+		`%s -q -e pipewiresrc fd=%d path=%d do-timestamp=true keepalive-time=1000 ! queue max-size-buffers=2 leaky=downstream ! videorate ! video/x-raw,framerate=%d/1 ! %s ! fdsink fd=1 | (trap '' INT; exec %s -y -hide_banner -loglevel error -use_wallclock_as_timestamps 1 -f h264 -i pipe:0 -c:v copy -movflags +faststart %q)`,
 		shellQuote(gstLaunch),
 		childFD,
 		ps.NodeID,
@@ -977,27 +994,54 @@ func (r *RecorderManager) PrepareVideoPreview(videoPath string) (VideoPreviewInf
 
 	return VideoPreviewInfo{
 		DurationSec: durationSec,
-		StreamURL:   fmt.Sprintf("http://%s/stream", r.previewAddr),
+		StreamURL:   fmt.Sprintf("http://%s/p/%s/stream", r.previewAddr, r.previewToken),
 	}, nil
 }
 
 func (r *RecorderManager) ensurePreviewServer() {
 	r.previewOnce.Do(func() {
+		if r.previewToken == "" {
+			r.previewToken = randomPreviewToken()
+		}
 		ln, err := net.Listen("tcp", "127.0.0.1:0")
 		if err != nil {
 			return
 		}
 		r.previewAddr = ln.Addr().String()
 
+		prefix := "/p/" + r.previewToken
 		mux := http.NewServeMux()
-		mux.HandleFunc("/stream", r.handleMJPEGStream)
-		mux.HandleFunc("/frame", r.handleSingleFrame)
+		mux.HandleFunc(prefix+"/stream", r.handleMJPEGStream)
+		mux.HandleFunc(prefix+"/frame", r.handleSingleFrame)
 
 		srv := &http.Server{Handler: mux}
+		r.previewMu.Lock()
+		r.previewSrv = srv
+		r.previewMu.Unlock()
 		go func() {
 			_ = srv.Serve(ln)
 		}()
 	})
+}
+
+func (r *RecorderManager) ClosePreviewServer() {
+	r.frameCancelMu.Lock()
+	if r.frameCancel != nil {
+		r.frameCancel()
+		r.frameCancel = nil
+	}
+	r.frameCancelMu.Unlock()
+
+	r.previewMu.Lock()
+	srv := r.previewSrv
+	r.previewSrv = nil
+	r.previewMu.Unlock()
+
+	if srv != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
+		defer cancel()
+		_ = srv.Shutdown(ctx)
+	}
 }
 
 // handleMJPEGStream men-stream video MP4 menjadi MJPEG 15 FPS langsung ke tag <img> tanpa beban RAM Base64
@@ -1115,7 +1159,17 @@ func (r *RecorderManager) handleSingleFrame(w http.ResponseWriter, req *http.Req
 		}
 	}
 
-	cmd := exec.CommandContext(req.Context(), r.ffmpegPath,
+	// Batalkan proses ekstraksi frame scrub sebelumnya agar geseran slider cepat tidak menumpuk proses ffmpeg
+	frameCtx, cancelFrame := context.WithTimeout(req.Context(), 4*time.Second)
+	r.frameCancelMu.Lock()
+	if r.frameCancel != nil {
+		r.frameCancel()
+	}
+	r.frameCancel = cancelFrame
+	r.frameCancelMu.Unlock()
+	defer cancelFrame()
+
+	cmd := exec.CommandContext(frameCtx, r.ffmpegPath,
 		"-hide_banner", "-loglevel", "error",
 		"-ss", fmt.Sprintf("%.3f", atSec),
 		"-i", videoPath,
@@ -1128,10 +1182,13 @@ func (r *RecorderManager) handleSingleFrame(w http.ResponseWriter, req *http.Req
 	)
 	sysbin.HideConsoleWindow(cmd)
 	jpegBytes, err := cmd.Output()
+	if frameCtx.Err() != nil {
+		return
+	}
 
 	// Jika atSec tepat di EOF sehingga 0 frame terbaca, ambil frame terakhir (-sseof -0.1)
 	if err != nil || len(jpegBytes) == 0 {
-		fallbackCmd := exec.CommandContext(req.Context(), r.ffmpegPath,
+		fallbackCmd := exec.CommandContext(frameCtx, r.ffmpegPath,
 			"-hide_banner", "-loglevel", "error",
 			"-sseof", "-0.1",
 			"-i", videoPath,

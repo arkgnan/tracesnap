@@ -7,8 +7,12 @@
         connectedURL: string;
         metadata: ViewportMetrics | null;
         networkProfile: string;
+        isDesktopSession?: boolean;
+        viewportPreset?: string;
+        viewportOptions?: readonly { value: string; label: string }[];
         statusMessage: string;
         onNetworkChange: (profile: string) => void;
+        onViewportChange?: (preset: string) => void;
         onClearSiteData: () => void;
     }
 
@@ -17,8 +21,12 @@
         connectedURL,
         metadata,
         networkProfile,
+        isDesktopSession = false,
+        viewportPreset = "native",
+        viewportOptions = [],
         statusMessage,
         onNetworkChange,
+        onViewportChange,
         onClearSiteData,
     }: Props = $props();
 
@@ -60,7 +68,23 @@
             </span>
         </div>
 
-        <div class="flex items-center gap-2 shrink-0">
+        <div class="flex flex-wrap items-center gap-2 shrink-0">
+            {#if isDesktopSession && viewportOptions.length > 0 && onViewportChange}
+                <div class="flex items-center gap-1.5 text-slate-300">
+                    <span class="text-slate-400">Viewport:</span>
+                    <DropdownSelect
+                        value={viewportPreset}
+                        options={viewportOptions}
+                        onchange={onViewportChange}
+                        sizeClass="text-xs"
+                        minWidthClass="min-w-[138px]"
+                        menuWidthClass="w-48"
+                        buttonClass="bg-slate-900 hover:bg-slate-800 text-slate-200 border-slate-700 hover:border-slate-600"
+                        ariaLabel="Select desktop viewport preset"
+                    />
+                </div>
+            {/if}
+
             <div class="flex items-center gap-1.5 text-slate-300">
                 <span class="text-slate-400">Net:</span>
                 <DropdownSelect

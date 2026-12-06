@@ -496,6 +496,26 @@ export namespace protocol {
 	        this.tcpAddr = source["tcpAddr"];
 	    }
 	}
+	export class ViewportMetrics {
+	    width: number;
+	    height: number;
+	    devicePixelRatio: number;
+	    userAgent: string;
+	    origin: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new ViewportMetrics(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.width = source["width"];
+	        this.height = source["height"];
+	        this.devicePixelRatio = source["devicePixelRatio"];
+	        this.userAgent = source["userAgent"];
+	        this.origin = source["origin"];
+	    }
+	}
 
 }
 

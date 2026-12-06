@@ -19,6 +19,7 @@
     LaunchDesktopSession,
     DisconnectSession,
     SetNetworkCondition,
+    SetDesktopViewport,
     ClearSiteData,
     CaptureScreenshot,
     SaveScreenshot,
@@ -94,6 +95,19 @@
   let activeTunnels = $state<adb.TunnelInfo[]>([]);
   let detectedPorts = $state<number[]>([]);
   let loadingDevices = $state(false);
+
+  // Workspace Layout Mode & Desktop Viewport Presets (Spec 3, 4.1, 5.2)
+  let workspaceMode = $state<"split" | "mobile" | "desktop">("split");
+  let desktopViewportPreset = $state<string>("native");
+
+  const desktopViewportPresets = [
+    { value: "native", label: "Responsive (Window)", w: 0, h: 0, dpr: 1, mobile: false },
+    { value: "mobile_390", label: "Mobile 390×844 (DPR 3)", w: 390, h: 844, dpr: 3, mobile: true },
+    { value: "mobile_360", label: "Android 360×800 (DPR 2.75)", w: 360, h: 800, dpr: 2.75, mobile: true },
+    { value: "tablet_768", label: "Tablet 768×1024 (DPR 2)", w: 768, h: 1024, dpr: 2, mobile: true },
+    { value: "laptop_1366", label: "Laptop 1366×768", w: 1366, h: 768, dpr: 1, mobile: false },
+    { value: "desktop_1440", label: "Desktop 1440×900", w: 1440, h: 900, dpr: 1, mobile: false },
+  ] as const;
 
   // Phase 5 Modals & Drawers
   let showSettings = $state(false);
@@ -230,6 +244,7 @@
   let isPlayingPreview = $state<boolean>(false);
   let videoSavedPath = $state<string>("");
   let previewClockTimer: ReturnType<typeof setInterval> | null = null;
+  let scrubDebounceTimer: ReturnType<typeof setTimeout> | null = null;
 
   let recordingPreset = $state<string>("standard_1080p30");
   let activeEncoderLabel = $state<string>("");
@@ -250,6 +265,10 @@
     if (previewClockTimer) {
       clearInterval(previewClockTimer);
       previewClockTimer = null;
+    }
+    if (scrubDebounceTimer) {
+      clearTimeout(scrubDebounceTimer);
+      scrubDebounceTimer = null;
     }
   }
 
@@ -283,6 +302,22 @@
       const safeAt = Math.min(currentSec, Math.max(0, videoDurationSec - 0.15));
       previewImgSrc = `${previewStreamBase}/frame?at=${safeAt.toFixed(2)}&t=${Date.now()}`;
     }
+  }
+
+  function handleScrubInput() {
+    isPlayingPreview = false;
+    if (previewClockTimer) {
+      clearInterval(previewClockTimer);
+      previewClockTimer = null;
+    }
+    if (scrubDebounceTimer) clearTimeout(scrubDebounceTimer);
+    scrubDebounceTimer = setTimeout(() => {
+      scrubDebounceTimer = null;
+      if (previewStreamBase) {
+        const safeAt = Math.min(currentSec, Math.max(0, videoDurationSec - 0.15));
+        previewImgSrc = `${previewStreamBase}/frame?at=${safeAt.toFixed(2)}&t=${Date.now()}`;
+      }
+    }, 80);
   }
 
   function togglePreviewPlayback() {
@@ -531,6 +566,9 @@
       connectedLabel = `${br.name} (Isolated)`;
       connectedURL = target.url;
       statusMessage = `${br.name} launched in an isolated profile.`;
+      if (desktopViewportPreset !== "native") {
+        void handleViewportPresetChange(desktopViewportPreset);
+      }
     } catch (err: any) {
       errorMessage = `Failed to launch ${br.name}: ${err}`;
     } finally {
@@ -745,6 +783,25 @@
       await SetNetworkCondition(profile);
     } catch (err: any) {
       errorMessage = String(err);
+    }
+  }
+
+  async function handleViewportPresetChange(presetVal: string) {
+    desktopViewportPreset = presetVal;
+    if (connectedSessionKind !== "desktop") return;
+    const found =
+      desktopViewportPresets.find((p) => p.value === presetVal) ??
+      desktopViewportPresets[0];
+    errorMessage = "";
+    try {
+      metadata = await SetDesktopViewport(
+        found.w,
+        found.h,
+        found.dpr,
+        found.mobile,
+      );
+    } catch (err: any) {
+      errorMessage = `Viewport override error: ${err}`;
     }
   }
 
@@ -1187,6 +1244,16 @@
       errorMessage = reason || "Screen recording stopped unexpectedly.";
     });
 
+    const offDevicesChanged = EventsOn("adb:devices_changed", async () => {
+      if (loadingDevices) return;
+      const [devs, tunnels] = await Promise.all([
+        GetMobileDevices().catch(() => []),
+        GetActiveTunnels().catch(() => []),
+      ]);
+      devices = devs ?? [];
+      activeTunnels = tunnels ?? [];
+    });
+
     const handleGlobalShortcuts = (e: KeyboardEvent) => {
       if (!(e.ctrlKey || e.metaKey) || !e.shiftKey) return;
       const key = e.key.toLowerCase();
@@ -1235,6 +1302,7 @@
       offDomPickerErr();
       offSysbinProgress();
       offRecStopped();
+      offDevicesChanged();
     };
   });
 </script>
@@ -1245,6 +1313,7 @@
   <!-- ZONE A: Top Control Bar -->
   <TopControlBar
     appVersion={storeInfo?.appVersion ?? "1.0.0"}
+    {workspaceMode}
     {isRecording}
     {isStopping}
     {recordingSeconds}
@@ -1257,6 +1326,7 @@
     {capturing}
     {loadingDevices}
     {hasUnreadWhatsNew}
+    onWorkspaceModeChange={(m) => (workspaceMode = m)}
     onPresetChange={(val) => {
       recordingPreset = val;
     }}
@@ -1275,8 +1345,12 @@
     {connectedURL}
     {metadata}
     {networkProfile}
+    isDesktopSession={connectedSessionKind === "desktop"}
+    viewportPreset={desktopViewportPreset}
+    viewportOptions={desktopViewportPresets}
     {statusMessage}
     onNetworkChange={(val) => void handleNetworkChange(val)}
+    onViewportChange={(val) => void handleViewportPresetChange(val)}
     onClearSiteData={handleClearSiteData}
   />
 
@@ -1321,7 +1395,12 @@
   <!-- Main Workspace -->
   <div class="p-4 flex-1 flex flex-col gap-4 overflow-y-auto">
     <!-- Device & Browser Grid -->
-    <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+    <div
+      class="grid grid-cols-1 {workspaceMode === 'split'
+        ? 'md:grid-cols-2'
+        : ''} gap-4"
+    >
+      {#if workspaceMode !== "desktop"}
       <!-- LEFT COLUMN: Mobile Devices (ADB) + Showcase + Local Tunnel -->
       <section
         class="bg-slate-900/80 border border-slate-800 rounded-xl p-4 flex flex-col gap-3"
@@ -1384,7 +1463,7 @@
             </div>
           </div>
         {:else}
-          {#each devices as dev}
+          {#each devices as dev (dev.serial)}
             <div
               class="bg-slate-950/80 border border-slate-800 rounded-lg p-3 flex flex-col gap-3"
             >
@@ -1510,7 +1589,7 @@
 
                   <!-- Detected Dev Ports -->
                   <div class="flex flex-wrap items-center gap-1.5">
-                    {#each detectedPorts as p}
+                    {#each detectedPorts as p (p)}
                       <button
                         onclick={() => handleForwardPort(dev.serial, p)}
                         disabled={forwardingBusy}
@@ -1563,7 +1642,7 @@
                     <div
                       class="flex flex-wrap gap-1.5 pt-1 border-t border-slate-800/80"
                     >
-                      {#each activeTunnels.filter((t) => t.serial === dev.serial) as tun}
+                      {#each activeTunnels.filter((t) => t.serial === dev.serial) as tun (tun.id)}
                         <span
                           class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-emerald-950/60 border border-emerald-800/70 text-[11px] text-emerald-300 font-mono"
                         >
@@ -1643,17 +1722,33 @@
           {/each}
         {/if}
       </section>
+      {/if}
 
+      {#if workspaceMode !== "mobile"}
       <!-- RIGHT COLUMN: Desktop Browsers (Isolated Launcher) -->
       <section
         class="bg-slate-900/80 border border-slate-800 rounded-xl p-4 flex flex-col gap-3"
       >
-        <div class="flex items-center justify-between">
+        <div class="flex flex-wrap items-center justify-between gap-2">
           <h2
             class="text-xs font-semibold tracking-wider uppercase text-slate-400"
           >
             Desktop Browsers (Isolated Profile)
           </h2>
+
+          <div class="flex items-center gap-1.5 text-[11px] text-slate-400">
+            <span>Viewport:</span>
+            <DropdownSelect
+              value={desktopViewportPreset}
+              options={desktopViewportPresets}
+              onchange={(val) => void handleViewportPresetChange(val)}
+              sizeClass="text-[11px]"
+              minWidthClass="min-w-[140px]"
+              menuWidthClass="w-48"
+              buttonClass="bg-slate-950 hover:bg-slate-900 text-slate-200 border-slate-700"
+              ariaLabel="Desktop viewport emulation preset"
+            />
+          </div>
         </div>
 
         <div class="flex items-center gap-2">
@@ -1667,7 +1762,7 @@
         </div>
 
         <div class="flex flex-col gap-2">
-          {#each browsers as br}
+          {#each browsers as br (br.id)}
             {@const isLaunching = launchingBrowserId === br.id}
             <div
               class="flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-lg bg-slate-950/80 border border-slate-800 text-xs"
@@ -1703,6 +1798,7 @@
           {/each}
         </div>
       </section>
+      {/if}
     </div>
 
     <!-- ZONE C: Real-Time Telemetry Workspace (4 Tabs + Virtualized Scrolling) -->
@@ -2079,7 +2175,7 @@
               max={videoDurationSec}
               step="0.1"
               bind:value={currentSec}
-              oninput={() => pausePreviewPlayback()}
+              oninput={handleScrubInput}
               class="flex-1 accent-sky-500 cursor-pointer"
             />
 

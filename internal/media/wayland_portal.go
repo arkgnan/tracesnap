@@ -3,6 +3,7 @@
 package media
 
 import (
+	"context"
 	"fmt"
 	"math/rand"
 	"os"
@@ -60,8 +61,8 @@ func OpenWaylandScreenCast() (*PortalScreenCastSession, error) {
 		"session_handle_token": dbus.MakeVariant(sessionToken),
 	}
 
-	respResults, err := callPortalMethod(conn, sender, createReqToken, func() error {
-		return portalObj.Call(screenCastInterface+".CreateSession", 0, createOpts).Err
+	respResults, err := callPortalMethod(conn, sender, createReqToken, 15*time.Second, func(callCtx context.Context) error {
+		return portalObj.CallWithContext(callCtx, screenCastInterface+".CreateSession", 0, createOpts).Err
 	})
 	if err != nil {
 		_ = conn.Close()
@@ -76,7 +77,9 @@ func OpenWaylandScreenCast() (*PortalScreenCastSession, error) {
 	sessHandle := dbus.ObjectPath(sessHandleStr)
 
 	cleanupSession := func() {
-		_ = conn.Object(portalBusName, sessHandle).Call(sessionInterface+".Close", 0).Err
+		closeCtx, cancelClose := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancelClose()
+		_ = conn.Object(portalBusName, sessHandle).CallWithContext(closeCtx, sessionInterface+".Close", 0).Err
 		_ = conn.Close()
 	}
 
@@ -89,22 +92,22 @@ func OpenWaylandScreenCast() (*PortalScreenCastSession, error) {
 		"cursor_mode":  dbus.MakeVariant(uint32(2)), // Embedded cursor di dalam frame video
 	}
 
-	_, err = callPortalMethod(conn, sender, selectReqToken, func() error {
-		return portalObj.Call(screenCastInterface+".SelectSources", 0, sessHandle, selectOpts).Err
+	_, err = callPortalMethod(conn, sender, selectReqToken, 15*time.Second, func(callCtx context.Context) error {
+		return portalObj.CallWithContext(callCtx, screenCastInterface+".SelectSources", 0, sessHandle, selectOpts).Err
 	})
 	if err != nil {
 		cleanupSession()
 		return nil, fmt.Errorf("SelectSources portal gagal: %w", err)
 	}
 
-	// 3. Start (Memunculkan dialog native KDE/GNOME untuk memilih layar/jendela)
+	// 3. Start (Memunculkan dialog native KDE/GNOME untuk memilih layar/jendela; timeout 60 detik)
 	startReqToken := nextToken("req")
 	startOpts := map[string]dbus.Variant{
 		"handle_token": dbus.MakeVariant(startReqToken),
 	}
 
-	startResults, err := callPortalMethod(conn, sender, startReqToken, func() error {
-		return portalObj.Call(screenCastInterface+".Start", 0, sessHandle, "", startOpts).Err
+	startResults, err := callPortalMethod(conn, sender, startReqToken, 60*time.Second, func(callCtx context.Context) error {
+		return portalObj.CallWithContext(callCtx, screenCastInterface+".Start", 0, sessHandle, "", startOpts).Err
 	})
 	if err != nil {
 		cleanupSession()
@@ -119,7 +122,9 @@ func OpenWaylandScreenCast() (*PortalScreenCastSession, error) {
 
 	// 4. OpenPipeWireRemote -> Mendapatkan UnixFD PipeWire
 	var unixFD dbus.UnixFD
-	err = portalObj.Call(screenCastInterface+".OpenPipeWireRemote", 0, sessHandle, map[string]dbus.Variant{}).Store(&unixFD)
+	fdCtx, cancelFD := context.WithTimeout(context.Background(), 10*time.Second)
+	err = portalObj.CallWithContext(fdCtx, screenCastInterface+".OpenPipeWireRemote", 0, sessHandle, map[string]dbus.Variant{}).Store(&unixFD)
+	cancelFD()
 	if err != nil {
 		cleanupSession()
 		return nil, fmt.Errorf("OpenPipeWireRemote gagal: %w", err)
@@ -164,7 +169,8 @@ func callPortalMethod(
 	conn *dbus.Conn,
 	sender string,
 	reqToken string,
-	invoke func() error,
+	timeout time.Duration,
+	invoke func(callCtx context.Context) error,
 ) (map[string]dbus.Variant, error) {
 	reqPath := dbus.ObjectPath(fmt.Sprintf("/org/freedesktop/portal/desktop/request/%s/%s", sender, reqToken))
 
@@ -187,29 +193,42 @@ func callPortalMethod(
 	conn.Signal(sigCh)
 	defer conn.RemoveSignal(sigCh)
 
-	if err := invoke(); err != nil {
+	callCtx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+
+	if err := invoke(callCtx); err != nil {
 		return nil, err
 	}
 
-	for sig := range sigCh {
-		if sig.Path != reqPath || sig.Name != requestInterface+".Response" {
-			continue
-		}
-		if len(sig.Body) < 2 {
-			return nil, fmt.Errorf("respons portal tidak lengkap")
-		}
-		code, ok := sig.Body[0].(uint32)
-		if !ok {
-			return nil, fmt.Errorf("kode respons portal tidak valid")
-		}
-		if code != 0 {
-			return nil, fmt.Errorf("izin ditolak atau dibatalkan pengguna (code=%d)", code)
-		}
-		results, _ := sig.Body[1].(map[string]dbus.Variant)
-		return results, nil
-	}
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
 
-	return nil, fmt.Errorf("koneksi D-Bus terputus saat menunggu portal")
+	for {
+		select {
+		case sig, ok := <-sigCh:
+			if !ok {
+				return nil, fmt.Errorf("koneksi D-Bus terputus saat menunggu portal")
+			}
+			if sig.Path != reqPath || sig.Name != requestInterface+".Response" {
+				continue
+			}
+			if len(sig.Body) < 2 {
+				return nil, fmt.Errorf("respons portal tidak lengkap")
+			}
+			code, ok := sig.Body[0].(uint32)
+			if !ok {
+				return nil, fmt.Errorf("kode respons portal tidak valid")
+			}
+			if code != 0 {
+				return nil, fmt.Errorf("izin ditolak atau dibatalkan pengguna (code=%d)", code)
+			}
+			results, _ := sig.Body[1].(map[string]dbus.Variant)
+			return results, nil
+
+		case <-timer.C:
+			return nil, fmt.Errorf("timeout menunggu respons XDG ScreenCast Portal")
+		}
+	}
 }
 
 func extractNodeIDFromStreams(streamsVar dbus.Variant) (uint32, error) {

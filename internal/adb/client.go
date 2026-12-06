@@ -116,6 +116,7 @@ func (c *Client) HostCommand(cmd string) (string, error) {
 		return "", err
 	}
 	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
 
 	if err := sendPacket(conn, cmd); err != nil {
 		return "", err
@@ -124,6 +125,109 @@ func (c *Client) HostCommand(cmd string) (string, error) {
 		return "", err
 	}
 	return readLengthPrefixed(conn)
+}
+
+// WatchDevices menjaga 1 koneksi TCP persisten (host:track-devices) ke 127.0.0.1:5037
+// untuk memantau perubahan status perangkat USB/Wi-Fi secara real-time tanpa polling.
+func (c *Client) WatchDevices(ctx context.Context, onChange func()) {
+	if onChange == nil {
+		return
+	}
+
+	var debounceMu sync.Mutex
+	var debounceTimer *time.Timer
+	trigger := func() {
+		debounceMu.Lock()
+		if debounceTimer != nil {
+			debounceTimer.Stop()
+		}
+		debounceTimer = time.AfterFunc(350*time.Millisecond, func() {
+			if ctx.Err() == nil {
+				onChange()
+			}
+		})
+		debounceMu.Unlock()
+	}
+
+	sleepCtx := func(d time.Duration) bool {
+		t := time.NewTimer(d)
+		defer t.Stop()
+		select {
+		case <-ctx.Done():
+			return false
+		case <-t.C:
+			return true
+		}
+	}
+
+	for ctx.Err() == nil {
+		adbBin := c.getADBPath()
+		if _, err := exec.LookPath(adbBin); err != nil {
+			if !sleepCtx(4 * time.Second) {
+				return
+			}
+			continue
+		}
+
+		conn, err := c.dial()
+		if err != nil {
+			if !sleepCtx(3 * time.Second) {
+				return
+			}
+			continue
+		}
+
+		_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+		if err := sendPacket(conn, "host:track-devices"); err != nil {
+			_ = conn.Close()
+			if !sleepCtx(2 * time.Second) {
+				return
+			}
+			continue
+		}
+		if err := expectOKAY(conn); err != nil {
+			_ = conn.Close()
+			if !sleepCtx(2 * time.Second) {
+				return
+			}
+			continue
+		}
+		// Koneksi track-devices bersifat long-lived stream tanpa batas waktu baca
+		_ = conn.SetDeadline(time.Time{})
+
+		stopClose := make(chan struct{})
+		go func(nc net.Conn, done <-chan struct{}) {
+			select {
+			case <-ctx.Done():
+				_ = nc.Close()
+			case <-done:
+			}
+		}(conn, stopClose)
+
+		firstSnapshot := true
+		var lastPayload string
+		for {
+			payload, readErr := readLengthPrefixed(conn)
+			if readErr != nil {
+				break
+			}
+			if firstSnapshot {
+				firstSnapshot = false
+				lastPayload = payload
+				continue
+			}
+			if payload != lastPayload {
+				lastPayload = payload
+				trigger()
+			}
+		}
+
+		close(stopClose)
+		_ = conn.Close()
+		if !sleepCtx(2 * time.Second) {
+			return
+		}
+	}
 }
 
 func (c *Client) Shell(serial, command string) (string, error) {

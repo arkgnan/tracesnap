@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -38,12 +39,41 @@ func allocateFreePort() (int, error) {
 	return l.Addr().(*net.TCPAddr).Port, nil
 }
 
+func normalizeLaunchURL(raw string) (string, error) {
+	u := strings.TrimSpace(raw)
+	if u == "" {
+		return "https://example.com", nil
+	}
+	if strings.HasPrefix(u, "-") {
+		return "", fmt.Errorf("target URL tidak valid: %s", u)
+	}
+	if u == "about:blank" {
+		return u, nil
+	}
+	if !strings.HasPrefix(u, "http://") && !strings.HasPrefix(u, "https://") {
+		u = "http://" + u
+	}
+	return u, nil
+}
+
+func killAndReap(cmd *exec.Cmd) {
+	if cmd == nil || cmd.Process == nil {
+		return
+	}
+	_ = cmd.Process.Kill()
+	go func() {
+		_ = cmd.Wait()
+	}()
+}
+
 func (l *Launcher) Launch(browser BrowserInfo, startURL string) (protocol.TargetInfo, error) {
 	l.Stop()
 
-	if startURL == "" {
-		startURL = "https://example.com"
+	normalizedURL, urlErr := normalizeLaunchURL(startURL)
+	if urlErr != nil {
+		return protocol.TargetInfo{}, urlErr
 	}
+	startURL = normalizedURL
 
 	port, err := allocateFreePort()
 	if err != nil {
@@ -82,7 +112,7 @@ func (l *Launcher) Launch(browser BrowserInfo, startURL string) (protocol.Target
 
 		wsURL, tabID, title, err := waitForChromiumTarget(port, 6*time.Second)
 		if err != nil {
-			_ = cmd.Process.Kill()
+			killAndReap(cmd)
 			_ = os.RemoveAll(profileDir)
 			return protocol.TargetInfo{}, err
 		}
@@ -120,7 +150,7 @@ user_pref("browser.shell.checkDefaultBrowser", false);
 
 		tcpAddr := fmt.Sprintf("127.0.0.1:%d", port)
 		if err := waitForTCPReady(tcpAddr, 6*time.Second); err != nil {
-			_ = cmd.Process.Kill()
+			killAndReap(cmd)
 			_ = os.RemoveAll(profileDir)
 			return protocol.TargetInfo{}, err
 		}

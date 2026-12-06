@@ -97,6 +97,7 @@ func (c *Client) Connect(target protocol.TargetInfo, handlers protocol.EventHand
 		return err
 	}
 	_, _ = c.sendCommand("Page.enable", nil)
+	_, _ = c.sendCommand("Log.enable", nil)
 	_ = c.sendFireAndForget("Page.bringToFront", nil)
 
 	return nil
@@ -388,9 +389,13 @@ func (c *Client) handleEvent(method string, rawParams json.RawMessage) {
 
 	case "Network.loadingFailed":
 		var p struct {
-			RequestID string `json:"requestId"`
-			ErrorText string `json:"errorText"`
-			Canceled  bool   `json:"canceled"`
+			RequestID       string `json:"requestId"`
+			ErrorText       string `json:"errorText"`
+			Canceled        bool   `json:"canceled"`
+			BlockedReason   string `json:"blockedReason"`
+			CorsErrorStatus *struct {
+				CorsError string `json:"corsError"`
+			} `json:"corsErrorStatus"`
 		}
 		if err := json.Unmarshal(rawParams, &p); err != nil || c.handlers.OnNetworkError == nil {
 			return
@@ -407,8 +412,15 @@ func (c *Client) handleEvent(method string, rawParams json.RawMessage) {
 			c.handlers.OnNetworkError(pendingNetErr)
 			return
 		}
-		if !ok || (p.Canceled && strings.Contains(p.ErrorText, "ERR_ABORTED")) {
+		if !ok || (p.Canceled && strings.Contains(p.ErrorText, "ERR_ABORTED") && p.BlockedReason == "" && p.CorsErrorStatus == nil) {
 			return
+		}
+
+		statusLabel := p.ErrorText
+		if p.CorsErrorStatus != nil && p.CorsErrorStatus.CorsError != "" {
+			statusLabel = fmt.Sprintf("CORS: %s (%s)", p.CorsErrorStatus.CorsError, p.ErrorText)
+		} else if p.BlockedReason != "" {
+			statusLabel = fmt.Sprintf("Blocked: %s (%s)", p.BlockedReason, p.ErrorText)
 		}
 
 		c.handlers.OnNetworkError(protocol.NetworkError{
@@ -416,11 +428,45 @@ func (c *Client) handleEvent(method string, rawParams json.RawMessage) {
 			Method:         req.Method,
 			URL:            req.URL,
 			Status:         0,
-			StatusText:     p.ErrorText,
+			StatusText:     statusLabel,
 			DurationMs:     time.Since(req.StartTime).Milliseconds(),
 			RequestHeaders: req.Headers,
 			RequestPayload: req.PostData,
 			Timestamp:      time.Now().UnixMilli(),
+		})
+
+	case "Log.entryAdded":
+		if c.handlers.OnConsole == nil {
+			return
+		}
+		var p struct {
+			Entry struct {
+				Source     string  `json:"source"`
+				Level      string  `json:"level"`
+				Text       string  `json:"text"`
+				URL        string  `json:"url"`
+				LineNumber int     `json:"lineNumber"`
+				Timestamp  float64 `json:"timestamp"`
+			} `json:"entry"`
+		}
+		if err := json.Unmarshal(rawParams, &p); err != nil || p.Entry.Text == "" {
+			return
+		}
+		// Hindari duplikasi dengan Network.responseReceived 4xx/5xx biasa kecuali security/CORS/CSP
+		if p.Entry.Source == "network" && strings.Contains(p.Entry.Text, "status of ") {
+			return
+		}
+		lvl := p.Entry.Level
+		if lvl == "verbose" {
+			lvl = "info"
+		}
+		c.handlers.OnConsole(protocol.ConsoleEntry{
+			ID:        fmt.Sprintf("cdp-log-%d", c.seq.Add(1)),
+			Level:     lvl,
+			Message:   p.Entry.Text,
+			Source:    p.Entry.URL,
+			Line:      p.Entry.LineNumber,
+			Timestamp: time.Now().UnixMilli(),
 		})
 
 	case "Page.frameNavigated":
@@ -513,6 +559,27 @@ func (c *Client) SetNetworkCondition(profile string) error {
 
 	_, err := c.sendCommand("Network.emulateNetworkConditions", params)
 	return err
+}
+
+func (c *Client) SetViewportOverride(width, height int, dpr float64, mobile bool) (protocol.ViewportMetrics, error) {
+	if width <= 0 || height <= 0 {
+		if _, err := c.sendCommand("Emulation.clearDeviceMetricsOverride", nil); err != nil {
+			return protocol.ViewportMetrics{}, err
+		}
+		return c.GetMetadata()
+	}
+	if dpr <= 0 {
+		dpr = 1
+	}
+	if _, err := c.sendCommand("Emulation.setDeviceMetricsOverride", map[string]interface{}{
+		"width":             width,
+		"height":            height,
+		"deviceScaleFactor": dpr,
+		"mobile":            mobile,
+	}); err != nil {
+		return protocol.ViewportMetrics{}, err
+	}
+	return c.GetMetadata()
 }
 
 func (c *Client) ClearSiteData() error {

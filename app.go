@@ -25,15 +25,16 @@ import (
 )
 
 type App struct {
-	ctx       context.Context
-	adbClient *adb.Client
-	forwarder *adb.Forwarder
-	wireless  *adb.WirelessManager
-	launcher  *desktop.Launcher
-	scrcpy    *media.ScrcpyManager
-	session   *protocol.SessionManager
-	recorder  *media.RecorderManager
-	cfgStore  *config.Store
+	ctx        context.Context
+	watchStop  context.CancelFunc
+	adbClient  *adb.Client
+	forwarder  *adb.Forwarder
+	wireless   *adb.WirelessManager
+	launcher   *desktop.Launcher
+	scrcpy     *media.ScrcpyManager
+	session    *protocol.SessionManager
+	recorder   *media.RecorderManager
+	cfgStore   *config.Store
 }
 
 func NewApp() *App {
@@ -91,9 +92,19 @@ func (a *App) applyEnvironmentPaths(env sysbin.EnvironmentStatus) {
 
 func (a *App) startup(ctx context.Context) {
 	a.ctx = ctx
+	watchCtx, cancel := context.WithCancel(ctx)
+	a.watchStop = cancel
+	go a.adbClient.WatchDevices(watchCtx, func() {
+		if a.ctx != nil {
+			wailsRuntime.EventsEmit(a.ctx, "adb:devices_changed")
+		}
+	})
 }
 
 func (a *App) shutdown(ctx context.Context) {
+	if a.watchStop != nil {
+		a.watchStop()
+	}
 	_ = a.session.Disconnect()
 	if a.forwarder != nil {
 		a.forwarder.StopAll()
@@ -103,6 +114,7 @@ func (a *App) shutdown(ctx context.Context) {
 	a.wireless.StopPairing()
 	if a.recorder != nil {
 		_, _ = a.recorder.StopRecording()
+		a.recorder.ClosePreviewServer()
 	}
 }
 
@@ -344,6 +356,14 @@ func (a *App) DisconnectSession() error {
 
 func (a *App) SetNetworkCondition(profile string) error {
 	return a.session.SetNetworkCondition(profile)
+}
+
+func (a *App) SetDesktopViewport(width int, height int, dpr float64, mobile bool) (protocol.ViewportMetrics, error) {
+	meta, err := a.session.SetViewportOverride(width, height, dpr, mobile)
+	if err == nil && a.ctx != nil {
+		wailsRuntime.EventsEmit(a.ctx, "telemetry:metadata", meta)
+	}
+	return meta, err
 }
 
 func (a *App) ClearSiteData() error {

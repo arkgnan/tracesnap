@@ -312,7 +312,7 @@
                         Version 1.1+ (Near-Term Priority)
                     </span>
 
-                    {#each v11Items as item}
+                    {#each v11Items as item (item.id)}
                         {@const voted = votedIds.includes(item.id)}
                         <div
                             class="bg-slate-950/90 border border-slate-800 rounded-lg p-3 flex items-start justify-between gap-3"
@@ -372,7 +372,7 @@
                         Version 1.2+ (Apple Ecosystem & iPhone Testing)
                     </span>
 
-                    {#each v12Items as item}
+                    {#each v12Items as item (item.id)}
                         {@const voted = votedIds.includes(item.id)}
                         <div
                             class="bg-slate-950/90 border border-slate-800 rounded-lg p-3 flex items-start justify-between gap-3"
@@ -460,12 +460,17 @@
                     class="bg-slate-950 border border-slate-800 rounded-lg p-3.5 flex flex-col gap-2"
                 >
                     <div class="font-semibold text-sky-400">
-                        1. Wayland ScreenCast Portal + Hardware Acceleration
+                        1. Zero-Dependency CDP Screencast &amp; Auto-Downloader
                     </div>
                     <p class="text-slate-300 leading-relaxed">
-                        Desktop screen recording on Linux Wayland (KDE Plasma /
-                        GNOME) now uses D-Bus ScreenCast Portal + PipeWire
-                        without black screens.
+                        Chromium Desktop recording on Linux Wayland, macOS, and
+                        Windows now streams directly via CDP
+                        <code class="text-sky-300">Page.startScreencast</code>
+                        with hardware-accelerated H.264 encoding, plus automatic
+                        first-run download for missing
+                        <code class="text-sky-300">adb</code>,
+                        <code class="text-sky-300">scrcpy</code>, and
+                        <code class="text-sky-300">ffmpeg</code>.
                     </p>
                 </div>
 
@@ -473,12 +478,14 @@
                     class="bg-slate-950 border border-slate-800 rounded-lg p-3.5 flex flex-col gap-2"
                 >
                     <div class="font-semibold text-emerald-400">
-                        2. Virtualized Telemetry Workspace (4 Tabs)
+                        2. One-Click Bug Report Exporter &amp; Replay Editor
                     </div>
                     <p class="text-slate-300 leading-relaxed">
-                        Smoothly handles thousands of Failed Requests and
-                        Console Logs rows without slowing down the UI, complete
-                        with an Environment & Export JSON tab.
+                        Annotate screenshots with a 280px Bug Report sidebar to
+                        copy Image + Markdown simultaneously or export a
+                        <code class="text-emerald-300">.zip</code> bundle
+                        (HAR trace + DOM diff), alongside granular Replay
+                        headers/params and <code class="text-emerald-300">Copy as cURL</code>.
                     </p>
                 </div>
 
@@ -486,14 +493,13 @@
                     class="bg-slate-950 border border-slate-800 rounded-lg p-3.5 flex flex-col gap-2"
                 >
                     <div class="font-semibold text-indigo-400">
-                        3. Portable Mode & Local Configuration
+                        3. Wireless ADB Auto-Heal &amp; Portable Mode
                     </div>
                     <p class="text-slate-300 leading-relaxed">
-                        Simply create a <code class="text-sky-300">
-                            ./data/
-                        </code> folder next to the executable to run TraceSnap
-                        portably along with custom browser paths and default
-                        save locations.
+                        Seamless mDNS Wireless Debugging recovery, automatic
+                        mobile browser tab focus, persistent ADB device
+                        tracking, and <code class="text-sky-300">./data/</code>
+                        Portable Mode across Windows, Linux AppImage, and macOS.
                     </p>
                 </div>
             </div>

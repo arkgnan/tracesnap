@@ -17,6 +17,14 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Resolve Release Version
+        id: ver
+        shell: pwsh
+        run: |
+          $raw = "${env:GITHUB_REF_NAME}"
+          if ($raw.StartsWith("v")) { $v = $raw.Substring(1) } else { $v = "0.1.1" }
+          "version=$v" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
       - name: Setup Go
         uses: actions/setup-go@v5
         with:
@@ -39,8 +47,9 @@ jobs:
           New-Item -ItemType Directory -Force -Path dist/portable/data
           Copy-Item build/bin/tracesnap.exe dist/portable/tracesnap.exe
           Copy-Item README.md dist/portable/README.md
+          Copy-Item LICENSE dist/portable/LICENSE
           Copy-Item THIRD_PARTY_LICENSES.md dist/portable/THIRD_PARTY_LICENSES.md
-          Compress-Archive -Path dist/portable/* -DestinationPath build/bin/TraceSnap-0.1.0-beta.1-windows-portable.zip -Force
+          Compress-Archive -Path dist/portable/* -DestinationPath "build/bin/TraceSnap-${{ steps.ver.outputs.version }}-windows-portable.zip" -Force
 
       - name: Upload Windows Artifacts
         uses: actions/upload-artifact@v4
@@ -48,19 +57,28 @@ jobs:
           name: windows-release
           path: |
             build/bin/*-installer.exe
-            build/bin/TraceSnap-0.1.0-beta.1-windows-portable.zip
+            build/bin/TraceSnap-${{ steps.ver.outputs.version }}-windows-portable.zip
 
   build-linux:
-    name: Build Linux (.deb & .AppImage)
-    runs-on: ubuntu-22.04
+    name: Build Linux (.deb & .AppImage — WebKit2GTK 4.1)
+    runs-on: ubuntu-24.04
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install Linux GTK/WebKit Dependencies
+      - name: Resolve Release Version
+        id: ver
+        run: |
+          RAW="${GITHUB_REF_NAME:-v0.1.1}"
+          VER="${RAW#v}"
+          DEB_VER="${VER//-/\~}"
+          echo "version=${VER}" >> "$GITHUB_OUTPUT"
+          echo "deb_version=${DEB_VER}" >> "$GITHUB_OUTPUT"
+
+      - name: Install Linux GTK/WebKit2GTK 4.1 Dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.0-dev pkg-config fuse libfuse2
+          sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev pkg-config fuse3 libfuse2t64 file
 
       - name: Setup Go
         uses: actions/setup-go@v5
@@ -75,22 +93,27 @@ jobs:
       - name: Install Wails CLI
         run: go install github.com/wailsapp/wails/v2/cmd/wails@latest
 
-      - name: Build Linux Binary
-        run: wails build -platform linux/amd64
+      - name: Build Linux Binary (webkit2_41)
+        run: wails build -platform linux/amd64 -tags webkit2_41
 
       - name: Package .deb
         run: |
-          mkdir -p dist/deb/DEBIAN dist/deb/usr/local/bin dist/deb/usr/share/applications dist/deb/usr/share/doc/tracesnap
+          mkdir -p dist/deb/DEBIAN \
+            dist/deb/usr/local/bin \
+            dist/deb/usr/share/applications \
+            dist/deb/usr/share/icons/hicolor/256x256/apps \
+            dist/deb/usr/share/doc/tracesnap
           cp build/bin/tracesnap dist/deb/usr/local/bin/tracesnap
           chmod 755 dist/deb/usr/local/bin/tracesnap
-          cp README.md THIRD_PARTY_LICENSES.md dist/deb/usr/share/doc/tracesnap/
-          cat << 'EOF' > dist/deb/DEBIAN/control
+          cp build/appicon.png dist/deb/usr/share/icons/hicolor/256x256/apps/tracesnap.png
+          cp README.md LICENSE THIRD_PARTY_LICENSES.md dist/deb/usr/share/doc/tracesnap/
+          cat << EOF > dist/deb/DEBIAN/control
           Package: tracesnap
-          Version: 0.1.0~beta1
+          Version: ${{ steps.ver.outputs.deb_version }}
           Section: devel
           Priority: optional
           Architecture: amd64
-          Depends: libgtk-3-0, libwebkit2gtk-4.0-37
+          Depends: libgtk-3-0t64 | libgtk-3-0, libwebkit2gtk-4.1-0
           Maintainer: arkgnan <dedi.ananto@gmail.com>
           Description: Local-First Mobile & Desktop Web Inspector
           EOF
@@ -99,16 +122,20 @@ jobs:
           Name=TraceSnap
           Comment=Local-First Mobile & Desktop Web Inspector
           Exec=/usr/local/bin/tracesnap
+          Icon=tracesnap
           Terminal=false
           Type=Application
           Categories=Development;WebDevelopment;
           EOF
-          dpkg-deb --build dist/deb build/bin/tracesnap_0.1.0-beta.1_amd64.deb
+          dpkg-deb --build dist/deb "build/bin/tracesnap_${{ steps.ver.outputs.version }}_amd64.deb"
 
       - name: Package .AppImage
         run: |
-          mkdir -p dist/AppDir/usr/bin
+          mkdir -p dist/AppDir/usr/bin dist/AppDir/usr/share/icons/hicolor/256x256/apps
           cp build/bin/tracesnap dist/AppDir/usr/bin/tracesnap
+          cp build/appicon.png dist/AppDir/tracesnap.png
+          cp build/appicon.png dist/AppDir/.DirIcon
+          cp build/appicon.png dist/AppDir/usr/share/icons/hicolor/256x256/apps/tracesnap.png
           cat << 'EOF' > dist/AppDir/AppRun
           #!/bin/sh
           HERE="$(dirname "$(readlink -f "${0}")")"
@@ -118,23 +145,23 @@ jobs:
           cat << 'EOF' > dist/AppDir/tracesnap.desktop
           [Desktop Entry]
           Name=TraceSnap
+          Comment=Local-First Mobile & Desktop Web Inspector
           Exec=tracesnap
           Icon=tracesnap
           Type=Application
-          Categories=Development;
+          Categories=Development;WebDevelopment;
           EOF
-          printf '\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1f\x15\xc4\x89\x00\x00\x00\nIDATx\x9cc\x00\x01\x00\x00\x05\x00\x01\r\n-\xb4\x00\x00\x00\x00IEND\xaeB`\x82' > dist/AppDir/tracesnap.png
-          wget -q https://github.com/AppImage/AppImageKit/releases/download/continuous/appimagetool-x86_64.AppImage -O /tmp/appimagetool
+          curl -fsSL https://github.com/AppImage/appimagetool/releases/download/1.9.0/appimagetool-x86_64.AppImage -o /tmp/appimagetool
           chmod +x /tmp/appimagetool
-          ARCH=x86_64 /tmp/appimagetool --appimage-extract-and-run dist/AppDir build/bin/TraceSnap-0.1.0-beta.1-x86_64.AppImage
+          ARCH=x86_64 /tmp/appimagetool --appimage-extract-and-run dist/AppDir "build/bin/TraceSnap-${{ steps.ver.outputs.version }}-x86_64.AppImage"
 
       - name: Upload Linux Artifacts
         uses: actions/upload-artifact@v4
         with:
           name: linux-release
           path: |
-            build/bin/tracesnap_0.1.0-beta.1_amd64.deb
-            build/bin/TraceSnap-0.1.0-beta.1-x86_64.AppImage
+            build/bin/tracesnap_${{ steps.ver.outputs.version }}_amd64.deb
+            build/bin/TraceSnap-${{ steps.ver.outputs.version }}-x86_64.AppImage
 
   build-macos:
     name: Build macOS (Universal DMG + Ad-Hoc Signing)
@@ -142,6 +169,12 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Resolve Release Version
+        id: ver
+        run: |
+          RAW="${GITHUB_REF_NAME:-v0.1.1}"
+          echo "version=${RAW#v}" >> "$GITHUB_OUTPUT"
 
       - name: Setup Go
         uses: actions/setup-go@v5
@@ -165,13 +198,13 @@ jobs:
           mkdir -p dist/dmg
           cp -R build/bin/tracesnap.app dist/dmg/
           ln -s /Applications dist/dmg/Applications
-          hdiutil create -volname "TraceSnap" -srcfolder dist/dmg -ov -format UDZO build/bin/TraceSnap-0.1.0-beta.1.dmg
+          hdiutil create -volname "TraceSnap" -srcfolder dist/dmg -ov -format UDZO "build/bin/TraceSnap-${{ steps.ver.outputs.version }}-universal.dmg"
 
       - name: Upload macOS Artifacts
         uses: actions/upload-artifact@v4
         with:
           name: macos-release
-          path: build/bin/TraceSnap-0.1.0-beta.1.dmg
+          path: build/bin/TraceSnap-${{ steps.ver.outputs.version }}-universal.dmg
 
   publish-github-release:
     name: Publish GitHub Release
@@ -187,7 +220,7 @@ jobs:
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          prerelease: true
+          prerelease: ${{ contains(github.ref_name, '-') }}
           generate_release_notes: true
           files: |
             artifacts/windows-release/*

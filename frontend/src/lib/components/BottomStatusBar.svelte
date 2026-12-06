@@ -26,14 +26,14 @@
             label: "GitHub Sponsors",
             url: "https://github.com/sponsors/arkgnan",
         },
-        {
-            label: "Ko-fi",
-            url: "https://ko-fi.com/arkgnan",
-        },
-        {
-            label: "Trakteer",
-            url: "https://trakteer.id/arkgnan",
-        },
+        // {
+        //     label: "Ko-fi",
+        //     url: "https://ko-fi.com/arkgnan",
+        // },
+        // {
+        //     label: "Trakteer",
+        //     url: "https://trakteer.id/arkgnan",
+        // },
         {
             label: "PayPal",
             url: "https://paypal.me/dediananto",
@@ -125,14 +125,14 @@
                 ? 'bg-emerald-950/60 text-emerald-300 border-emerald-700/60 hover:bg-emerald-900/60'
                 : 'bg-slate-800 text-slate-200 border-slate-700 hover:bg-slate-700'}"
             title={storeInfo?.configPath
-                ? `Settings (${storeInfo.isPortable ? 'Portable Mode' : 'Standard'}) — ${storeInfo.configPath}`
+                ? `Settings (${storeInfo.isPortable ? "Portable Mode" : "Standard"}) — ${storeInfo.configPath}`
                 : "Browser Paths, Storage & Portable Mode Settings"}
         >
             {storeInfo?.isPortable ? "● ⚙ Settings (Portable)" : "⚙ Settings"}
         </button>
 
-        <span class="text-slate-500 hidden sm:inline">
+        <!-- <span class="text-slate-500 hidden sm:inline">
             TraceSnap Local-First Inspector
-        </span>
+        </span> -->
     </div>
 </footer>
