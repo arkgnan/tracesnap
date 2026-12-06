@@ -1,4 +1,5 @@
 <script lang="ts">
+    import { BrowserOpenURL } from "../../../wailsjs/runtime/runtime";
     import type { sysbin, config } from "../../../wailsjs/go/models";
 
     interface Props {
@@ -16,6 +17,46 @@
         onOpenRoadmap,
         onOpenSettings,
     }: Props = $props();
+
+    let showDonateMenu = $state(false);
+    let donateWrapEl: HTMLDivElement | null = $state(null);
+
+    const donateLinks = [
+        {
+            label: "GitHub Sponsors",
+            url: "https://github.com/sponsors/arkgnan",
+        },
+        {
+            label: "Ko-fi",
+            url: "https://ko-fi.com/arkgnan",
+        },
+        {
+            label: "Trakteer",
+            url: "https://trakteer.id/arkgnan",
+        },
+        {
+            label: "PayPal",
+            url: "https://paypal.me/dediananto",
+        },
+    ] as const;
+
+    $effect(() => {
+        if (!showDonateMenu) return;
+        const onPointerDown = (ev: PointerEvent) => {
+            if (donateWrapEl && !donateWrapEl.contains(ev.target as Node)) {
+                showDonateMenu = false;
+            }
+        };
+        const onKeyDown = (ev: KeyboardEvent) => {
+            if (ev.key === "Escape") showDonateMenu = false;
+        };
+        document.addEventListener("pointerdown", onPointerDown, true);
+        document.addEventListener("keydown", onKeyDown, true);
+        return () => {
+            document.removeEventListener("pointerdown", onPointerDown, true);
+            document.removeEventListener("keydown", onKeyDown, true);
+        };
+    });
 </script>
 
 <footer
@@ -43,6 +84,40 @@
         >
             Roadmap
         </button>
+
+        <div class="relative" bind:this={donateWrapEl}>
+            <button
+                onclick={() => (showDonateMenu = !showDonateMenu)}
+                class="px-2.5 py-0.5 rounded border border-pink-500/35 bg-pink-950/30 hover:bg-pink-900/40 text-pink-300 text-[11px] font-medium cursor-pointer transition"
+                title="Support TraceSnap open-source development"
+            >
+                ♥ Donate
+            </button>
+
+            {#if showDonateMenu}
+                <div
+                    class="absolute right-0 bottom-full mb-1.5 w-44 rounded-lg bg-slate-900 border border-slate-700 shadow-2xl py-1 z-50 flex flex-col"
+                >
+                    <div
+                        class="px-3 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400 border-b border-slate-800"
+                    >
+                        Support TraceSnap
+                    </div>
+                    {#each donateLinks as item (item.url)}
+                        <button
+                            onclick={() => {
+                                showDonateMenu = false;
+                                BrowserOpenURL(item.url);
+                            }}
+                            class="px-3 py-1.5 text-left text-xs text-slate-200 hover:bg-slate-800 hover:text-pink-300 flex items-center justify-between cursor-pointer"
+                        >
+                            <span>{item.label}</span>
+                            <span class="text-[10px] text-slate-500">↗</span>
+                        </button>
+                    {/each}
+                </div>
+            {/if}
+        </div>
 
         <button
             onclick={onOpenSettings}

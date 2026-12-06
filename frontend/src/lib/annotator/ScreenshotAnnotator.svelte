@@ -51,11 +51,12 @@
     ] as const;
 
     const STROKE_OPTIONS = [
-        { value: 4, label: "Light" },
-        { value: 8, label: "Medium" },
-        { value: 12, label: "Bold" },
+        { value: 2, label: "2px" },
+        { value: 4, label: "4px" },
+        { value: 8, label: "8px" },
     ] as const;
 
+    const MAX_UNDO_STEPS = 50;
     const MAX_CANVAS_SIDE = 8192;
 
     let canvasEl: HTMLCanvasElement;
@@ -91,14 +92,40 @@
     let textInputEl = $state<HTMLInputElement | null>(null);
     let censorColor = $state<string>("#0F172A");
 
-    // Drawing, Undo/Redo, Selection, & Pan/Zoom State
+    // Drawing, Undo/Redo (50-step snapshot stack), Selection, & Pan/Zoom State
     let shapes = $state<DrawShape[]>([]);
-    let redoStack = $state<DrawShape[]>([]);
+    let undoStack = $state<DrawShape[][]>([]);
+    let redoStack = $state<DrawShape[][]>([]);
     let currentShape = $state<DrawShape | null>(null);
     let selectedShapeId = $state<string | null>(null);
     let drawing = $state(false);
     let draggingShape = $state(false);
+    let dragDirty = false;
     let dragLastPt = $state<{ x: number; y: number } | null>(null);
+
+    function cloneShapes(list: DrawShape[]): DrawShape[] {
+        return list.map((s) => ({
+            ...s,
+            points: s.points ? s.points.map((p) => ({ ...p })) : undefined,
+        }));
+    }
+
+    function pushUndoSnapshot() {
+        const snap = cloneShapes(shapes);
+        undoStack =
+            undoStack.length >= MAX_UNDO_STEPS
+                ? [...undoStack.slice(undoStack.length - MAX_UNDO_STEPS + 1), snap]
+                : [...undoStack, snap];
+        redoStack = [];
+    }
+
+    function selectTool(nextTool: Tool) {
+        activeTool = nextTool;
+        pendingTextPos = null;
+        if (nextTool === "highlighter" && activeColor === "#E11D48") {
+            activeColor = "#F59E0B";
+        }
+    }
 
     let zoom = $state<number>(1);
     let panX = $state<number>(0);
@@ -402,6 +429,7 @@
             if (hit) {
                 selectedShapeId = hit.id;
                 draggingShape = true;
+                dragDirty = false;
                 dragLastPt = pt;
                 redraw();
             } else {
@@ -450,6 +478,10 @@
             const pt = getCanvasCoords(e);
             const dx = pt.x - dragLastPt.x;
             const dy = pt.y - dragLastPt.y;
+            if (!dragDirty && (Math.abs(dx) > 0.5 || Math.abs(dy) > 0.5)) {
+                pushUndoSnapshot();
+                dragDirty = true;
+            }
             dragLastPt = pt;
 
             shapes = shapes.map((s) => {
@@ -492,6 +524,7 @@
         }
         if (draggingShape) {
             draggingShape = false;
+            dragDirty = false;
             dragLastPt = null;
             emitFlattened();
             return;
@@ -511,14 +544,15 @@
             redraw();
             return;
         }
+        pushUndoSnapshot();
         shapes = [...shapes, shapeToCommit];
-        redoStack = [];
         redraw();
         emitFlattened();
     }
 
     function commitPendingText() {
         if (pendingTextPos && pendingTextInput.trim()) {
+            pushUndoSnapshot();
             shapes = [
                 ...shapes,
                 {
@@ -535,7 +569,6 @@
                     bgColor: textBgColor,
                 },
             ];
-            redoStack = [];
             redraw();
             emitFlattened();
         }
@@ -560,10 +593,11 @@
     }
 
     function handleUndo() {
-        if (shapes.length === 0) return;
-        const last = shapes[shapes.length - 1];
-        shapes = shapes.slice(0, -1);
-        redoStack = [...redoStack, last];
+        if (undoStack.length === 0) return;
+        const prev = undoStack[undoStack.length - 1];
+        undoStack = undoStack.slice(0, -1);
+        redoStack = [...redoStack, cloneShapes(shapes)].slice(-MAX_UNDO_STEPS);
+        shapes = prev;
         selectedShapeId = null;
         redraw();
         emitFlattened();
@@ -571,17 +605,20 @@
 
     function handleRedo() {
         if (redoStack.length === 0) return;
-        const restored = redoStack[redoStack.length - 1];
+        const next = redoStack[redoStack.length - 1];
         redoStack = redoStack.slice(0, -1);
-        shapes = [...shapes, restored];
+        undoStack = [...undoStack, cloneShapes(shapes)].slice(-MAX_UNDO_STEPS);
+        shapes = next;
         selectedShapeId = null;
         redraw();
         emitFlattened();
     }
 
     function handleClear() {
+        if (shapes.length > 0) {
+            pushUndoSnapshot();
+        }
         shapes = [];
-        redoStack = [];
         selectedShapeId = null;
         zoom = 1;
         panX = 0;
@@ -590,14 +627,30 @@
         emitFlattened();
     }
 
+    function setActual100Zoom() {
+        if (!canvasEl || canvasW === 0) return;
+        const baseRectWidth = canvasEl.getBoundingClientRect().width / zoom;
+        if (baseRectWidth > 0) {
+            zoom = Math.min(
+                4,
+                Math.max(0.5, Number((canvasW / baseRectWidth).toFixed(2))),
+            );
+            panX = 0;
+            panY = 0;
+        }
+    }
+
     function handleWheel(e: WheelEvent) {
+        e.preventDefault();
         if (e.ctrlKey || e.metaKey) {
-            e.preventDefault();
             const delta = e.deltaY < 0 ? 0.15 : -0.15;
             zoom = Math.min(
-                3,
+                4,
                 Math.max(0.5, Number((zoom + delta).toFixed(2))),
             );
+        } else {
+            panX -= e.deltaX;
+            panY -= e.deltaY;
         }
     }
 
@@ -627,6 +680,7 @@
 
         if ((e.key === "Delete" || e.key === "Backspace") && selectedShapeId) {
             e.preventDefault();
+            pushUndoSnapshot();
             shapes = shapes.filter((s) => s.id !== selectedShapeId);
             selectedShapeId = null;
             redraw();
@@ -638,28 +692,28 @@
 
         switch (e.key.toLowerCase()) {
             case "v":
-                activeTool = "select";
+                selectTool("select");
                 break;
             case "r":
-                activeTool = "rect";
+                selectTool("rect");
                 break;
             case "a":
-                activeTool = "arrow";
+                selectTool("arrow");
                 break;
             case "h":
-                activeTool = "highlighter";
+                selectTool("highlighter");
                 break;
             case "p":
-                activeTool = "pen";
+                selectTool("pen");
                 break;
             case "t":
-                activeTool = "text";
+                selectTool("text");
                 break;
             case "b":
-                activeTool = "blur";
+                selectTool("blur");
                 break;
             case "s":
-                activeTool = "censor";
+                selectTool("censor");
                 break;
         }
     }
@@ -682,6 +736,7 @@
         const b64 = imageBase64;
         if (!b64) return;
         shapes = [];
+        undoStack = [];
         redoStack = [];
         currentShape = null;
         selectedShapeId = null;
@@ -734,12 +789,9 @@
         class="flex items-center justify-between gap-2 w-full bg-slate-900 border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs overflow-x-auto"
     >
         <div class="flex items-center gap-1 shrink-0">
-            {#each [{ id: "select", label: "Select (V)" }, { id: "rect", label: "Rectangle (R)" }, { id: "arrow", label: "Arrow (A)" }, { id: "highlighter", label: "Highlighter (H)" }, { id: "pen", label: "Pen (P)" }, { id: "text", label: "Text (T)" }, { id: "blur", label: "Blur (B)" }, { id: "censor", label: "Censor (S)" }] as t}
+            {#each [{ id: "select", label: "Select (V)" }, { id: "rect", label: "Rectangle (R)" }, { id: "arrow", label: "Arrow (A)" }, { id: "highlighter", label: "Highlighter (H)" }, { id: "pen", label: "Pen (P)" }, { id: "text", label: "Text (T)" }, { id: "blur", label: "Blur (B)" }, { id: "censor", label: "Censor (S)" }] as t (t.id)}
                 <button
-                    onclick={() => {
-                        activeTool = t.id as Tool;
-                        pendingTextPos = null;
-                    }}
+                    onclick={() => selectTool(t.id as Tool)}
                     class="px-2 py-1 rounded font-medium transition cursor-pointer whitespace-nowrap {activeTool ===
                     t.id
                         ? 'bg-sky-500 text-slate-950 font-semibold'
@@ -754,7 +806,7 @@
         <div class="flex items-center gap-1 shrink-0">
             <button
                 onclick={handleUndo}
-                disabled={shapes.length === 0}
+                disabled={undoStack.length === 0}
                 title="Undo (Ctrl+Z)"
                 class="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-slate-200 font-medium cursor-pointer"
             >
@@ -771,6 +823,7 @@
             <button
                 onclick={handleClear}
                 disabled={shapes.length === 0 &&
+                    undoStack.length === 0 &&
                     redoStack.length === 0 &&
                     zoom === 1 &&
                     panX === 0 &&
@@ -973,14 +1026,21 @@
                     panX = 0;
                     panY = 0;
                 }}
-                title="Reset Zoom & Pan"
+                title="Fit image inside viewport"
+                class="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 text-[11px] cursor-pointer"
+            >
+                Fit
+            </button>
+            <button
+                onclick={setActual100Zoom}
+                title="Zoom to 1:1 native pixel resolution"
                 class="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 font-mono text-[11px] cursor-pointer"
             >
                 {Math.round(zoom * 100)}%
             </button>
             <button
                 onclick={() =>
-                    (zoom = Math.min(3, Number((zoom + 0.15).toFixed(2))))}
+                    (zoom = Math.min(4, Number((zoom + 0.15).toFixed(2))))}
                 title="Zoom In"
                 class="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer"
             >
@@ -992,7 +1052,7 @@
         <div
             class="absolute bottom-2 right-2 px-2.5 py-1 rounded-md bg-slate-900/85 border border-slate-800 text-[10px] text-slate-400 pointer-events-none"
         >
-            Ctrl + Scroll to Zoom • Select (V) / Ctrl + Drag to Pan
+            Wheel to Pan • Ctrl + Wheel to Zoom • Select (V) / Ctrl + Drag
         </div>
     </div>
 </div>

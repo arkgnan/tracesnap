@@ -59,6 +59,12 @@ var candidates = []browserCandidate{
 		winRelPath: []string{`Programs\Opera\opera.exe`},
 	},
 	{
+		id: "vivaldi", name: "Vivaldi", engine: "chromium", isBeta: false,
+		linuxBins:  []string{"vivaldi-stable", "vivaldi"},
+		macPaths:   []string{"/Applications/Vivaldi.app/Contents/MacOS/Vivaldi"},
+		winRelPath: []string{`Vivaldi\Application\vivaldi.exe`},
+	},
+	{
 		id: "firefox", name: "Firefox", engine: "gecko", isBeta: true,
 		linuxBins:  []string{"firefox", "firefox-developer-edition"},
 		macPaths:   []string{"/Applications/Firefox.app/Contents/MacOS/firefox"},

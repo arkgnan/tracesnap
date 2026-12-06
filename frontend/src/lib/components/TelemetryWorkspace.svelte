@@ -1,6 +1,11 @@
 <script lang="ts">
     import VirtualList from "./VirtualList.svelte";
-    import type { ConsoleEntry, NetworkError, ViewportMetrics } from "../types";
+    import type {
+        ConsoleEntry,
+        NetworkError,
+        SessionCaptureItem,
+        ViewportMetrics,
+    } from "../types";
     import type { protocol } from "../../../wailsjs/go/models";
 
     interface Props {
@@ -10,6 +15,7 @@
         networkProfile: string;
         networkErrors: NetworkError[];
         consoleLogs: ConsoleEntry[];
+        sessionCaptures: SessionCaptureItem[];
         isPickingElement: boolean;
         pickedElement: protocol.DOMElementState | null;
         editInnerText: string;
@@ -20,6 +26,7 @@
         onOpenReplayDrawer: (err: NetworkError) => void;
         onStartDOMPicker: () => Promise<void>;
         onCancelDOMPicker: () => Promise<void>;
+        onSelectDOMBySelector: (selector: string) => Promise<void>;
         onResetDOMElement: () => Promise<void>;
         onUpdateDOMText: (text: string) => Promise<void>;
         onUpdateDOMAttribute: (key: string, val: string) => Promise<void>;
@@ -27,6 +34,8 @@
         onUpdateDOMHTML: (html: string) => Promise<void>;
         onClearTelemetry: () => void;
         onExportLogs: () => Promise<void>;
+        onOpenCapture: (item: SessionCaptureItem) => void;
+        onRemoveCapture: (id: string) => void;
     }
 
     let {
@@ -36,6 +45,7 @@
         networkProfile,
         networkErrors,
         consoleLogs,
+        sessionCaptures,
         isPickingElement,
         pickedElement,
         editInnerText = $bindable(),
@@ -46,6 +56,7 @@
         onOpenReplayDrawer,
         onStartDOMPicker,
         onCancelDOMPicker,
+        onSelectDOMBySelector,
         onResetDOMElement,
         onUpdateDOMText,
         onUpdateDOMAttribute,
@@ -53,6 +64,8 @@
         onUpdateDOMHTML,
         onClearTelemetry,
         onExportLogs,
+        onOpenCapture,
+        onRemoveCapture,
     }: Props = $props();
 
     const timeFormatter = new Intl.DateTimeFormat("en-US", {
@@ -67,6 +80,23 @@
     );
     let consoleFilter = $state<"all" | "error" | "warning">("all");
     let searchQuery = $state<string>("");
+    let selectorQuery = $state<string>("");
+    let quickClassValue = $state<string>("");
+    let classRafTimer: ReturnType<typeof setTimeout> | null = null;
+
+    $effect(() => {
+        quickClassValue = pickedElement?.attributes?.["class"] ?? "";
+    });
+
+    function handleQuickClassInput(nextVal: string) {
+        quickClassValue = nextVal;
+        if (classRafTimer) clearTimeout(classRafTimer);
+        classRafTimer = setTimeout(() => {
+            classRafTimer = null;
+            void onUpdateDOMAttribute("class", nextVal);
+        }, 45);
+    }
+
     let normalizedQuery = $derived(searchQuery.trim().toLowerCase());
 
     let filteredNetwork = $derived(
@@ -141,7 +171,7 @@
                     ? 'bg-indigo-500/20 text-indigo-300 border border-indigo-500/40'
                     : 'text-slate-400 hover:text-slate-200'}"
             >
-                4. Environment & Export
+                4. Session Captures ({sessionCaptures.length})
             </button>
         </div>
 
@@ -217,10 +247,17 @@
                                         : err.url}
                                 </span>
                             </div>
-                            <div class="flex items-center gap-2 shrink-0">
+                            <div class="flex items-center gap-1.5 shrink-0">
                                 <span class="text-slate-500">
                                     {err.durationMs} ms
                                 </span>
+                                <button
+                                    onclick={() => onOpenReplayDrawer(err)}
+                                    class="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 font-sans transition cursor-pointer"
+                                    title="Inspect headers, payload & error body"
+                                >
+                                    Detail
+                                </button>
                                 <button
                                     onclick={() => onOpenReplayDrawer(err)}
                                     class="px-2 py-0.5 rounded bg-amber-500/20 hover:bg-amber-500 text-amber-300 hover:text-slate-950 border border-amber-500/40 font-sans font-medium transition cursor-pointer"
@@ -281,15 +318,16 @@
             {/if}
         {:else if activeTab === "dom"}
             <div class="font-sans flex flex-col gap-3 overflow-y-auto pr-1">
-                <div class="flex items-center justify-between gap-2">
-                    <div class="flex items-center gap-2">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                    <div class="flex flex-wrap items-center gap-2">
                         {#if !isPickingElement}
                             <button
                                 onclick={onStartDOMPicker}
                                 disabled={!connectedLabel}
+                                title="Interactive Point-and-Click Picker (Ctrl+Shift+C)"
                                 class="px-3.5 py-1.5 rounded-lg bg-sky-500 hover:bg-sky-400 disabled:opacity-50 text-slate-950 text-xs font-semibold cursor-pointer"
                             >
-                                Pick Element on Page
+                                Pick Element (Ctrl+Shift+C)
                             </button>
                         {:else}
                             <button
@@ -299,6 +337,41 @@
                                 Click element in browser / phone... (Cancel)
                             </button>
                         {/if}
+
+                        <!-- Silent Mode Manual CSS Selector Lookup -->
+                        <div class="flex items-center gap-1.5">
+                            <input
+                                type="text"
+                                bind:value={selectorQuery}
+                                disabled={!connectedLabel}
+                                placeholder="CSS selector (e.g., #pay-btn, button.primary)"
+                                onkeydown={(e) => {
+                                    if (
+                                        e.key === "Enter" &&
+                                        selectorQuery.trim()
+                                    ) {
+                                        void onSelectDOMBySelector(
+                                            selectorQuery.trim(),
+                                        );
+                                    }
+                                }}
+                                class="w-56 bg-slate-950 border border-slate-700 rounded-md px-2.5 py-1 text-xs font-mono text-slate-200 disabled:opacity-50 focus:outline-none focus:border-sky-500"
+                            />
+                            <button
+                                onclick={() => {
+                                    if (selectorQuery.trim()) {
+                                        void onSelectDOMBySelector(
+                                            selectorQuery.trim(),
+                                        );
+                                    }
+                                }}
+                                disabled={!connectedLabel ||
+                                    !selectorQuery.trim()}
+                                class="px-2.5 py-1 rounded-md bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-slate-200 border border-slate-700 text-xs cursor-pointer"
+                            >
+                                Select
+                            </button>
+                        </div>
                     </div>
 
                     {#if pickedElement}
@@ -322,6 +395,30 @@
                     <div
                         class="bg-slate-950 border border-slate-800 rounded-lg p-3 flex flex-col gap-3"
                     >
+                        <!-- Quick Class Editor (Live 0ms Tailwind / Utility CSS Modifier) -->
+                        <div class="flex flex-col gap-1">
+                            <div class="flex items-center justify-between">
+                                <span
+                                    class="text-[11px] font-semibold uppercase text-emerald-400"
+                                >
+                                    Quick Class Editor (Live Tailwind / CSS)
+                                </span>
+                                <span class="text-[10px] text-slate-500">
+                                    Updates live as you type
+                                </span>
+                            </div>
+                            <input
+                                type="text"
+                                value={quickClassValue}
+                                oninput={(e) =>
+                                    handleQuickClassInput(
+                                        (e.target as HTMLInputElement).value,
+                                    )}
+                                placeholder="e.g., p-4 bg-emerald-600 text-white rounded-lg shadow-md"
+                                class="w-full bg-slate-900 border border-emerald-700/50 focus:border-emerald-400 rounded px-2.5 py-1.5 text-xs font-mono text-emerald-200 focus:outline-none"
+                            />
+                        </div>
+
                         <div class="flex flex-col gap-1">
                             <span
                                 class="text-[11px] font-semibold uppercase text-slate-400"
@@ -453,67 +550,105 @@
                 {/if}
             </div>
         {:else}
-            <!-- TAB 4: Environment & Telemetry Export -->
-            <div class="font-sans flex flex-col gap-3 overflow-y-auto">
+            <!-- TAB 4: Session Captures Gallery + Environment & Export -->
+            <div class="font-sans flex flex-col gap-3 overflow-y-auto pr-1">
                 <div
-                    class="grid grid-cols-1 md:grid-cols-3 gap-3 bg-slate-950/80 border border-slate-800 rounded-lg p-3 text-xs"
+                    class="flex flex-wrap items-center justify-between gap-2 bg-slate-950/80 border border-slate-800 rounded-lg px-3 py-2 text-xs"
                 >
-                    <div>
-                        <div class="text-[11px] text-slate-500 uppercase">
-                            Active Target
-                        </div>
-                        <div
-                            class="font-semibold text-slate-200 mt-0.5 truncate"
-                        >
+                    <div class="flex flex-wrap items-center gap-3 min-w-0">
+                        <span class="text-slate-300 font-medium truncate">
                             {connectedLabel || "No active session"}
-                        </div>
-                        <div
-                            class="text-[11px] text-slate-400 font-mono truncate mt-0.5"
-                        >
-                            {connectedURL || "-"}
-                        </div>
+                        </span>
+                        {#if metadata}
+                            <span class="text-slate-400 font-mono text-[11px]">
+                                • {metadata.width}×{metadata.height}px (DPR {metadata.devicePixelRatio})
+                            </span>
+                        {/if}
+                        <span class="text-sky-400 text-[11px] capitalize">
+                            • Net: {networkProfile}
+                        </span>
                     </div>
 
-                    <div>
-                        <div class="text-[11px] text-slate-500 uppercase">
-                            Viewport & Network
-                        </div>
-                        <div class="font-semibold text-slate-200 mt-0.5">
-                            {metadata
-                                ? `${metadata.width}×${metadata.height}px (DPR ${metadata.devicePixelRatio})`
-                                : "Not measured yet"}
-                        </div>
-                        <div class="text-[11px] text-sky-400 capitalize mt-0.5">
-                            Network Profile: {networkProfile}
-                        </div>
-                    </div>
-
-                    <div>
-                        <div class="text-[11px] text-slate-500 uppercase">
-                            Telemetry Summary
-                        </div>
-                        <div class="font-semibold text-slate-200 mt-0.5">
-                            {networkErrors.length} Failed Requests • {consoleLogs.length}
-                            Console Logs
-                        </div>
-                        <div class="text-[11px] text-slate-400 mt-0.5">
-                            Virtualized buffer (up to 5,000 rows)
-                        </div>
-                    </div>
-                </div>
-
-                <div class="flex items-center justify-between">
-                    <span class="text-xs text-slate-400">
-                        Export all telemetry logs, DOM diff, and session
-                        metadata to a JSON file to attach to bug reports.
-                    </span>
                     <button
                         onclick={onExportLogs}
-                        class="px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-indigo-600 hover:bg-indigo-500 text-white transition cursor-pointer shrink-0"
+                        class="px-3 py-1 rounded-md text-xs font-semibold bg-indigo-600 hover:bg-indigo-500 text-white transition cursor-pointer shrink-0"
                     >
-                        Export Bundle JSON...
+                        Export Raw Telemetry JSON...
                     </button>
                 </div>
+
+                {#if sessionCaptures.length === 0}
+                    <p class="text-slate-500 text-center py-6 text-xs">
+                        No screenshots or screen recordings in this session yet.
+                        Press <strong>Snap Screenshot (Ctrl+Shift+S)</strong> or
+                        <strong>Rec</strong> above to capture visual proof.
+                    </p>
+                {:else}
+                    <div
+                        class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5"
+                    >
+                        {#each sessionCaptures as cap (cap.id)}
+                            <div
+                                class="bg-slate-950 border border-slate-800 hover:border-slate-700 rounded-lg p-2.5 flex items-center gap-3"
+                            >
+                                {#if cap.kind === "screenshot" && cap.imageBase64}
+                                    <img
+                                        src="data:image/png;base64,{cap.imageBase64}"
+                                        alt={cap.label}
+                                        class="w-16 h-12 rounded object-cover border border-slate-800 bg-slate-900 shrink-0"
+                                    />
+                                {:else}
+                                    <div
+                                        class="w-16 h-12 rounded border border-indigo-800/60 bg-indigo-950/40 flex flex-col items-center justify-center text-indigo-300 shrink-0"
+                                    >
+                                        <span class="text-xs font-bold">MP4</span>
+                                        {#if cap.durationSec}
+                                            <span class="text-[10px] font-mono">
+                                                {cap.durationSec.toFixed(1)}s
+                                            </span>
+                                        {/if}
+                                    </div>
+                                {/if}
+
+                                <div class="min-w-0 flex-1 flex flex-col gap-1">
+                                    <div
+                                        class="text-xs font-semibold text-slate-200 truncate"
+                                    >
+                                        {cap.kind === "screenshot"
+                                            ? "Screenshot"
+                                            : "Recording"} • {formatTime(
+                                            cap.timestamp,
+                                        )}
+                                    </div>
+                                    <div
+                                        class="text-[11px] text-slate-400 truncate"
+                                        title={cap.url || cap.label}
+                                    >
+                                        {cap.label || cap.url || "Local Capture"}
+                                    </div>
+                                    <div class="flex items-center gap-1.5 pt-0.5">
+                                        <button
+                                            onclick={() => onOpenCapture(cap)}
+                                            class="px-2 py-0.5 rounded bg-sky-500/20 hover:bg-sky-500 text-sky-300 hover:text-slate-950 border border-sky-500/40 text-[11px] font-medium transition cursor-pointer"
+                                        >
+                                            {cap.kind === "screenshot"
+                                                ? "Annotate & Report"
+                                                : "Preview & Export"}
+                                        </button>
+                                        <button
+                                            onclick={() =>
+                                                onRemoveCapture(cap.id)}
+                                            class="px-1.5 py-0.5 rounded text-slate-500 hover:text-rose-400 text-[11px] cursor-pointer"
+                                            title="Remove from session list"
+                                        >
+                                            ✕
+                                        </button>
+                                    </div>
+                                </div>
+                            </div>
+                        {/each}
+                    </div>
+                {/if}
             </div>
         {/if}
     </div>

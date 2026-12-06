@@ -179,12 +179,28 @@ func BuildMutateElementScript(action, key, value string) string {
 	valJSON, _ := json.Marshal(value)
 
 	return fmt.Sprintf(`(() => {
-		const el = window.__traceSnapActiveEl;
-		if (!el) return JSON.stringify({ error: 'belum ada elemen aktif yang dipilih' });
-
 		const action = %s;
 		const key = %s;
 		const val = %s;
+
+		if (action === 'select_query') {
+			let found = null;
+			try {
+				found = document.querySelector(val);
+			} catch (err) {
+				return JSON.stringify({ error: 'Invalid CSS selector: ' + (err && err.message ? err.message : String(err)) });
+			}
+			if (!found) {
+				return JSON.stringify({ error: 'No element matched selector: ' + val });
+			}
+			window.__traceSnapActiveEl = found;
+			try {
+				found.scrollIntoView({ block: 'center', behavior: 'smooth' });
+			} catch (_) {}
+		}
+
+		const el = window.__traceSnapActiveEl;
+		if (!el) return JSON.stringify({ error: 'belum ada elemen aktif yang dipilih' });
 
 		if (action === 'set_attr') {
 			el.setAttribute(key, val);
@@ -396,6 +412,34 @@ func (d *DOMInspector) Mutate(eval func(string) (string, error), action, key, va
 	return state, nil
 }
 
+func (d *DOMInspector) SelectBySelector(eval func(string) (string, error), selector string) (DOMElementState, error) {
+	selector = strings.TrimSpace(selector)
+	if selector == "" {
+		return DOMElementState{}, fmt.Errorf("CSS selector kosong")
+	}
+	raw, err := eval(BuildMutateElementScript("select_query", "", selector))
+	if err != nil {
+		return DOMElementState{}, err
+	}
+	var payload domScriptPayload
+	if err := json.Unmarshal([]byte(raw), &payload); err != nil {
+		return DOMElementState{}, fmt.Errorf("gagal parse respons DOM: %w", err)
+	}
+	if payload.Error != "" {
+		return DOMElementState{}, fmt.Errorf("%s", payload.Error)
+	}
+
+	state := payload.toState(nil)
+	baseCopy := state
+	baseCopy.Attributes = cloneAttrMap(state.Attributes)
+	baseCopy.InitialAttributes = cloneAttrMap(state.InitialAttributes)
+
+	d.mu.Lock()
+	d.baseline = &baseCopy
+	d.mu.Unlock()
+	return state, nil
+}
+
 func (d *DOMInspector) Reset(eval func(string) (string, error)) (DOMElementState, error) {
 	d.mu.Lock()
 	base := d.baseline
@@ -463,6 +507,7 @@ func (d *DOMInspector) GetDiff(eval func(string) (string, error)) (DOMPatch, err
 	header := []string{
 		fmt.Sprintf("--- Original <%s>", base.TagName),
 		fmt.Sprintf("+++ Modified <%s>", cur.TagName),
+		fmt.Sprintf("@@ <%s> @@", cur.TagName),
 	}
 	return DOMPatch{
 		HasChanges: true,

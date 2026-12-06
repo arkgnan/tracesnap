@@ -1,6 +1,6 @@
 <script lang="ts">
     import DropdownSelect from "./DropdownSelect.svelte";
-    import type { ViewportMetrics } from "../types";
+    import { parseUserAgentSummary, type ViewportMetrics } from "../types";
 
     interface Props {
         connectedLabel: string;
@@ -28,6 +28,8 @@
         { value: "slow-3g", label: "Slow 3G" },
         { value: "offline", label: "Offline" },
     ] as const;
+
+    let uaInfo = $derived(parseUserAgentSummary(metadata?.userAgent));
 </script>
 
 {#if connectedLabel}
@@ -41,6 +43,13 @@
             <span class="font-semibold text-emerald-300 shrink-0">
                 {connectedLabel}
             </span>
+            {#if uaInfo.osSummary || uaInfo.browserVersion}
+                <span class="text-slate-300 shrink-0 hidden sm:inline">
+                    • {[uaInfo.osSummary, uaInfo.browserVersion]
+                        .filter(Boolean)
+                        .join(" • ")}
+                </span>
+            {/if}
             {#if metadata}
                 <span class="text-slate-400 shrink-0">
                     • {metadata.width}×{metadata.height}px (DPR {metadata.devicePixelRatio})

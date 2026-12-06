@@ -17,6 +17,7 @@ type Adapter interface {
 	ReplayInBrowser(req ReplayRequest) (ReplayResponse, error)
 	StartElementPicker(onPicked func(state DOMElementState, err error)) error
 	CancelElementPicker() error
+	SelectElementBySelector(selector string) (DOMElementState, error)
 	UpdateElementAttribute(key, value string) (DOMElementState, error)
 	RemoveElementAttribute(key string) (DOMElementState, error)
 	UpdateElementText(text string) (DOMElementState, error)
@@ -229,6 +230,16 @@ func (m *SessionManager) CancelElementPicker() error {
 		return nil
 	}
 	return adapter.CancelElementPicker()
+}
+
+func (m *SessionManager) SelectElementBySelector(selector string) (DOMElementState, error) {
+	m.mu.Lock()
+	adapter := m.active
+	m.mu.Unlock()
+	if adapter == nil {
+		return DOMElementState{}, fmt.Errorf("tidak ada sesi browser aktif")
+	}
+	return adapter.SelectElementBySelector(selector)
 }
 
 func (m *SessionManager) UpdateElementAttribute(key, value string) (DOMElementState, error) {

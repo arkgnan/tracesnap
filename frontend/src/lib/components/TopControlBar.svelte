@@ -129,6 +129,7 @@
             <button
                 onclick={onTakeScreenshot}
                 disabled={capturing}
+                title="Instant Screenshot & Annotator (Ctrl+Shift+S)"
                 class="px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white transition cursor-pointer"
             >
                 {capturing ? "Capturing..." : "Snap Screenshot"}

@@ -452,6 +452,10 @@ func (a *App) CancelDOMPicker() error {
 	return a.session.CancelElementPicker()
 }
 
+func (a *App) SelectDOMElementBySelector(selector string) (protocol.DOMElementState, error) {
+	return a.session.SelectElementBySelector(selector)
+}
+
 func (a *App) UpdateDOMAttribute(key, value string) (protocol.DOMElementState, error) {
 	return a.session.UpdateElementAttribute(key, value)
 }
@@ -536,6 +540,136 @@ func (a *App) ExportTelemetryLogs(jsonContent string) (string, error) {
 		return "", err
 	}
 	if err := os.WriteFile(dest, []byte(jsonContent), 0o644); err != nil {
+		return "", err
+	}
+	return dest, nil
+}
+
+func (a *App) CopyBugReportToClipboard(bundle media.BugReportBundle, includeImage bool) (string, error) {
+	if strings.TrimSpace(bundle.AppVersion) == "" && a.cfgStore != nil {
+		bundle.AppVersion = a.cfgStore.GetInfo().AppVersion
+	}
+	md := media.BuildBugReportMarkdown(bundle)
+	imgB64 := strings.TrimPrefix(strings.TrimSpace(bundle.ScreenshotBase64), "data:image/png;base64,")
+
+	if !includeImage || imgB64 == "" {
+		if a.ctx != nil {
+			_ = wailsRuntime.ClipboardSetText(a.ctx, md)
+		}
+		return md, nil
+	}
+
+	rawPNG, err := base64.StdEncoding.DecodeString(imgB64)
+	if err != nil {
+		return "", fmt.Errorf("failed to decode screenshot PNG: %w", err)
+	}
+
+	switch runtime.GOOS {
+	case "linux":
+		if err := sysbin.CopyPNGAndTextToClipboardNative(rawPNG, md); err != nil {
+			if a.ctx != nil {
+				_ = wailsRuntime.ClipboardSetText(a.ctx, md)
+			}
+			return md, err
+		}
+		return md, nil
+
+	case "darwin":
+		imgFile, err := os.CreateTemp("", "tracesnap-clip-*.png")
+		if err != nil {
+			return "", err
+		}
+		defer os.Remove(imgFile.Name())
+		_, _ = imgFile.Write(rawPNG)
+		_ = imgFile.Close()
+
+		txtFile, err := os.CreateTemp("", "tracesnap-clip-*.txt")
+		if err != nil {
+			return "", err
+		}
+		defer os.Remove(txtFile.Name())
+		_, _ = txtFile.WriteString(md)
+		_ = txtFile.Close()
+
+		script := fmt.Sprintf(
+			`set the clipboard to {«class PNGf»:(read (POSIX file "%s") as «class PNGf»), Unicode text:(read (POSIX file "%s") as «class utf8»)}`,
+			imgFile.Name(),
+			txtFile.Name(),
+		)
+		if err := exec.Command("osascript", "-e", script).Run(); err != nil {
+			if a.ctx != nil {
+				_ = wailsRuntime.ClipboardSetText(a.ctx, md)
+			}
+			return md, err
+		}
+		return md, nil
+
+	case "windows":
+		imgFile, err := os.CreateTemp("", "tracesnap-clip-*.png")
+		if err != nil {
+			return "", err
+		}
+		defer os.Remove(imgFile.Name())
+		_, _ = imgFile.Write(rawPNG)
+		_ = imgFile.Close()
+
+		txtFile, err := os.CreateTemp("", "tracesnap-clip-*.txt")
+		if err != nil {
+			return "", err
+		}
+		defer os.Remove(txtFile.Name())
+		_, _ = txtFile.WriteString(md)
+		_ = txtFile.Close()
+
+		escImg := strings.ReplaceAll(imgFile.Name(), `'`, `''`)
+		escTxt := strings.ReplaceAll(txtFile.Name(), `'`, `''`)
+		psCmd := fmt.Sprintf(
+			`Add-Type -AssemblyName System.Windows.Forms,System.Drawing; $d = New-Object System.Windows.Forms.DataObject; $img = [System.Drawing.Image]::FromFile('%s'); $d.SetImage($img); $txt = [System.IO.File]::ReadAllText('%s', [System.Text.Encoding]::UTF8); $d.SetText($txt); [System.Windows.Forms.Clipboard]::SetDataObject($d, $true); $img.Dispose()`,
+			escImg,
+			escTxt,
+		)
+		psExec := exec.Command("powershell", "-NoProfile", "-Command", psCmd)
+		sysbin.HideConsoleWindow(psExec)
+		if err := psExec.Run(); err != nil {
+			if a.ctx != nil {
+				_ = wailsRuntime.ClipboardSetText(a.ctx, md)
+			}
+			return md, err
+		}
+		return md, nil
+
+	default:
+		if a.ctx != nil {
+			_ = wailsRuntime.ClipboardSetText(a.ctx, md)
+		}
+		return md, nil
+	}
+}
+
+func (a *App) SaveBugReportBundle(bundle media.BugReportBundle) (string, error) {
+	if strings.TrimSpace(bundle.AppVersion) == "" && a.cfgStore != nil {
+		bundle.AppVersion = a.cfgStore.GetInfo().AppVersion
+	}
+	cfg := a.cfgStore.GetConfig()
+	defaultDir := cfg.DefaultLogDir
+	if defaultDir == "" {
+		defaultDir = cfg.DefaultScreenshotDir
+	}
+	if defaultDir != "" {
+		_ = os.MkdirAll(defaultDir, 0o755)
+	}
+	dest, err := wailsRuntime.SaveFileDialog(a.ctx, wailsRuntime.SaveDialogOptions{
+		Title:            "Save TraceSnap Bug Report Bundle (.zip)",
+		DefaultDirectory: defaultDir,
+		DefaultFilename:  fmt.Sprintf("tracesnap-bug-report-%s.zip", time.Now().Format("20060102-150405")),
+		Filters: []wailsRuntime.FileFilter{
+			{DisplayName: "Bug Report Archive (*.zip)", Pattern: "*.zip"},
+		},
+	})
+	if err != nil || dest == "" {
+		return "", err
+	}
+	if err := media.WriteBugReportZip(dest, bundle); err != nil {
 		return "", err
 	}
 	return dest, nil

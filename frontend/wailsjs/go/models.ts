@@ -255,6 +255,54 @@ export namespace desktop {
 
 export namespace media {
 	
+	export class BugReportBundle {
+	    title: string;
+	    steps: string;
+	    sessionLabel: string;
+	    sessionUrl: string;
+	    deviceOs: string;
+	    browserInfo: string;
+	    viewport: string;
+	    networkProfile: string;
+	    includeMetadata: boolean;
+	    includeNetwork: boolean;
+	    includeConsole: boolean;
+	    includeDOMDiff: boolean;
+	    screenshotBase64: string;
+	    recordingPath: string;
+	    networkTraceJson: string;
+	    consoleLogsJson: string;
+	    domPatchText: string;
+	    replaySummary: string;
+	    appVersion: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new BugReportBundle(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.title = source["title"];
+	        this.steps = source["steps"];
+	        this.sessionLabel = source["sessionLabel"];
+	        this.sessionUrl = source["sessionUrl"];
+	        this.deviceOs = source["deviceOs"];
+	        this.browserInfo = source["browserInfo"];
+	        this.viewport = source["viewport"];
+	        this.networkProfile = source["networkProfile"];
+	        this.includeMetadata = source["includeMetadata"];
+	        this.includeNetwork = source["includeNetwork"];
+	        this.includeConsole = source["includeConsole"];
+	        this.includeDOMDiff = source["includeDOMDiff"];
+	        this.screenshotBase64 = source["screenshotBase64"];
+	        this.recordingPath = source["recordingPath"];
+	        this.networkTraceJson = source["networkTraceJson"];
+	        this.consoleLogsJson = source["consoleLogsJson"];
+	        this.domPatchText = source["domPatchText"];
+	        this.replaySummary = source["replaySummary"];
+	        this.appVersion = source["appVersion"];
+	    }
+	}
 	export class EncoderInfo {
 	    codec: string;
 	    label: string;

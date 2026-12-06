@@ -26,6 +26,7 @@
     ReplayFailedRequest,
     StartDOMPicker,
     CancelDOMPicker,
+    SelectDOMElementBySelector,
     UpdateDOMAttribute,
     RemoveDOMAttribute,
     UpdateDOMText,
@@ -47,18 +48,24 @@
     ChooseDirectoryDialog,
     ChooseExecutableDialog,
     ExportTelemetryLogs,
+    CopyBugReportToClipboard,
+    SaveBugReportBundle,
   } from "../wailsjs/go/main/App";
   import { EventsOn } from "../wailsjs/runtime/runtime";
   import { config } from "../wailsjs/go/models";
   import type { adb, desktop, protocol, sysbin } from "../wailsjs/go/models";
-  import type {
-    ConsoleEntry,
-    DownloadProgress,
-    NetworkError,
-    ViewportMetrics,
+  import {
+    parseUserAgentSummary,
+    type ConsoleEntry,
+    type DownloadProgress,
+    type NetworkError,
+    type SessionCaptureItem,
+    type ViewportMetrics,
   } from "./lib/types";
   import DropdownSelect from "./lib/components/DropdownSelect.svelte";
   import ScreenshotAnnotator from "./lib/annotator/ScreenshotAnnotator.svelte";
+  import ExportSidebar from "./lib/annotator/ExportSidebar.svelte";
+  import RequestResendModal from "./lib/components/RequestResendModal.svelte";
   import TopControlBar from "./lib/components/TopControlBar.svelte";
   import MetadataStrip from "./lib/components/MetadataStrip.svelte";
   import TelemetryWorkspace from "./lib/components/TelemetryWorkspace.svelte";
@@ -171,12 +178,18 @@
     });
   }
 
-  // Screenshot & Preview Modal
+  // Screenshot, Session Captures & Bug Report Export State
+  let sessionCaptures = $state.raw<SessionCaptureItem[]>([]);
+  let activeCaptureId = $state<string>("");
   let capturing = $state(false);
   let previewBase64 = $state<string | null>(null);
   let annotatedBase64 = $state<string | null>(null);
   let copySuccess = $state(false);
   let savedPath = $state<string>("");
+  let exportingReport = $state(false);
+  let copyReportSuccess = $state<string>("");
+  let savedBundlePath = $state<string>("");
+  let attachedReplaySummary = $state<string>("");
 
   // Notifications
   let statusMessage = $state<string>("");
@@ -184,11 +197,6 @@
 
   // Edit & Resend Failed Request
   let selectedNetErr = $state<NetworkError | null>(null);
-  let replayMethod = $state<string>("POST");
-  let replayURL = $state<string>("");
-  let replayHeadersText = $state<string>("");
-  let replayBody = $state<string>("");
-  let replayMode = $state<"backend" | "browser">("backend");
   let replayResult = $state<protocol.ReplayResponse | null>(null);
   let replaying = $state(false);
 
@@ -322,11 +330,27 @@
       isRecording = false;
       if (out) {
         videoSavedPath = "";
+        copyReportSuccess = "";
+        savedBundlePath = "";
         previewVideoPath = out;
         const prev = await GetVideoPreview(out);
         videoDurationSec = prev.durationSec || 1;
         previewStreamBase = prev.streamURL.replace(/\/stream$/, "");
         currentSec = 0;
+        const presetLabel =
+          recordingPresets.find((p) => p.value === recordingPreset)?.label ||
+          recordingPreset;
+        const capItem: SessionCaptureItem = {
+          id: `vid-${Date.now()}`,
+          kind: "video",
+          timestamp: Date.now(),
+          label: connectedLabel || activeEncoderLabel || "Screen Recording",
+          url: connectedURL,
+          videoPath: out,
+          durationSec: videoDurationSec,
+          presetLabel,
+        };
+        sessionCaptures = [capItem, ...sessionCaptures].slice(0, 50);
         startPreviewPlayback(0);
       }
     } catch (err: any) {
@@ -736,19 +760,185 @@
   }
 
   async function handleTakeScreenshot() {
-    if (!connectedLabel) return;
+    if (!connectedLabel || capturing) return;
     capturing = true;
     errorMessage = "";
     copySuccess = false;
     savedPath = "";
+    copyReportSuccess = "";
+    savedBundlePath = "";
     try {
       const raw = await CaptureScreenshot();
       previewBase64 = raw;
       annotatedBase64 = raw;
+      const capId = `snap-${Date.now()}`;
+      activeCaptureId = capId;
+      const capItem: SessionCaptureItem = {
+        id: capId,
+        kind: "screenshot",
+        timestamp: Date.now(),
+        label: connectedLabel,
+        url: connectedURL,
+        imageBase64: raw,
+      };
+      sessionCaptures = [capItem, ...sessionCaptures].slice(0, 50);
     } catch (err: any) {
       errorMessage = `Failed to capture screenshot: ${err}`;
     } finally {
       capturing = false;
+    }
+  }
+
+  async function handleOpenSessionCapture(cap: SessionCaptureItem) {
+    errorMessage = "";
+    copyReportSuccess = "";
+    savedBundlePath = "";
+    if (cap.kind === "screenshot" && cap.imageBase64) {
+      activeCaptureId = cap.id;
+      copySuccess = false;
+      savedPath = "";
+      previewBase64 = cap.imageBase64;
+      annotatedBase64 = cap.imageBase64;
+      return;
+    }
+    if (cap.kind === "video" && cap.videoPath) {
+      try {
+        videoSavedPath = "";
+        previewVideoPath = cap.videoPath;
+        const prev = await GetVideoPreview(cap.videoPath);
+        videoDurationSec = prev.durationSec || cap.durationSec || 1;
+        previewStreamBase = prev.streamURL.replace(/\/stream$/, "");
+        currentSec = 0;
+        startPreviewPlayback(0);
+      } catch (err: any) {
+        errorMessage = `Failed to open recording preview: ${err}`;
+      }
+    }
+  }
+
+  let defaultBugTitle = $derived.by(() => {
+    if (networkErrors.length > 0) {
+      const top = networkErrors[0];
+      return `${top.status || "ERR"} ${top.statusText || top.method} on ${connectedLabel || top.url}`;
+    }
+    return connectedLabel ? `Issue on ${connectedLabel}` : "UI / Functional Bug";
+  });
+
+  let consoleErrWarnCount = $derived(
+    consoleLogs.filter((c) => c.level === "error" || c.level === "warning")
+      .length,
+  );
+
+  function buildBugReportPayload(opts: {
+    title: string;
+    steps: string;
+    includeMetadata: boolean;
+    includeNetwork: boolean;
+    includeConsole: boolean;
+    includeDOMDiff: boolean;
+    screenshotB64?: string;
+    recPath?: string;
+  }) {
+    const ua = parseUserAgentSummary(metadata?.userAgent);
+    const activeDev = devices.find((d) => d.serial === connectedMobileSerial);
+    const deviceOs =
+      activeDev && connectedSessionKind === "mobile"
+        ? `${activeDev.model || activeDev.serial}${activeDev.androidVersion ? ` (Android ${activeDev.androidVersion})` : ""}`
+        : ua.osSummary || `${sysStatus?.os ?? ""} (${sysStatus?.arch ?? ""})`;
+
+    return {
+      title: opts.title,
+      steps: opts.steps,
+      sessionLabel: connectedLabel,
+      sessionUrl: connectedURL,
+      deviceOs,
+      browserInfo: ua.browserVersion || connectedLabel,
+      viewport: metadata
+        ? `${metadata.width}×${metadata.height}px (DPR ${metadata.devicePixelRatio})`
+        : "",
+      networkProfile,
+      includeMetadata: opts.includeMetadata,
+      includeNetwork: opts.includeNetwork,
+      includeConsole: opts.includeConsole,
+      includeDOMDiff: opts.includeDOMDiff,
+      screenshotBase64: opts.screenshotB64 || "",
+      recordingPath: opts.recPath || "",
+      networkTraceJson: opts.includeNetwork
+        ? JSON.stringify(networkErrors.slice(0, 100))
+        : "",
+      consoleLogsJson: opts.includeConsole
+        ? JSON.stringify(consoleLogs.slice(0, 200))
+        : "",
+      domPatchText:
+        opts.includeDOMDiff && domDiff?.hasChanges ? domDiff.diffText : "",
+      replaySummary: attachedReplaySummary,
+      appVersion: storeInfo?.appVersion ?? "0.1.1",
+    };
+  }
+
+  async function handleCopyBugReport(
+    opts: {
+      title: string;
+      steps: string;
+      includeMetadata: boolean;
+      includeNetwork: boolean;
+      includeConsole: boolean;
+      includeDOMDiff: boolean;
+      includeImage: boolean;
+    },
+    screenshotB64 = "",
+    recPath = "",
+  ) {
+    exportingReport = true;
+    errorMessage = "";
+    copyReportSuccess = "";
+    try {
+      const bundle = buildBugReportPayload({
+        ...opts,
+        screenshotB64,
+        recPath,
+      });
+      await CopyBugReportToClipboard(bundle, opts.includeImage);
+      copyReportSuccess = opts.includeImage
+        ? "Copied Image + Markdown to Clipboard!"
+        : "Copied Markdown Report to Clipboard!";
+      setTimeout(() => (copyReportSuccess = ""), 3000);
+    } catch (err: any) {
+      errorMessage = `Failed to copy bug report: ${err}`;
+    } finally {
+      exportingReport = false;
+    }
+  }
+
+  async function handleSaveBugZip(
+    opts: {
+      title: string;
+      steps: string;
+      includeMetadata: boolean;
+      includeNetwork: boolean;
+      includeConsole: boolean;
+      includeDOMDiff: boolean;
+    },
+    screenshotB64 = "",
+    recPath = "",
+  ) {
+    exportingReport = true;
+    errorMessage = "";
+    savedBundlePath = "";
+    try {
+      const bundle = buildBugReportPayload({
+        ...opts,
+        screenshotB64,
+        recPath,
+      });
+      const dest = await SaveBugReportBundle(bundle);
+      if (dest) {
+        savedBundlePath = dest;
+      }
+    } catch (err: any) {
+      errorMessage = `Failed to save bug report .zip: ${err}`;
+    } finally {
+      exportingReport = false;
     }
   }
 
@@ -779,30 +969,14 @@
 
   function openReplayDrawer(err: NetworkError) {
     selectedNetErr = err;
-    replayMethod = err.method || "POST";
-    replayURL = err.url;
-    replayHeadersText = JSON.stringify(err.requestHeaders ?? {}, null, 2);
-    replayBody = err.requestPayload || "";
     replayResult = null;
   }
 
-  async function handleRunReplay() {
-    if (!replayURL.trim()) return;
+  async function handleRunReplay(req: protocol.ReplayRequest) {
     replaying = true;
     errorMessage = "";
     try {
-      let parsedHeaders: Record<string, string> = {};
-      if (replayHeadersText.trim()) {
-        parsedHeaders = JSON.parse(replayHeadersText);
-      }
-      replayResult = await ReplayFailedRequest({
-        method: replayMethod,
-        url: replayURL.trim(),
-        queryParams: {},
-        headers: parsedHeaders,
-        body: replayBody,
-        mode: replayMode,
-      });
+      replayResult = await ReplayFailedRequest(req);
     } catch (err: any) {
       errorMessage = `Replay error: ${err}`;
     } finally {
@@ -1013,7 +1187,40 @@
       errorMessage = reason || "Screen recording stopped unexpectedly.";
     });
 
+    const handleGlobalShortcuts = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey) || !e.shiftKey) return;
+      const key = e.key.toLowerCase();
+      if (key === "s") {
+        e.preventDefault();
+        if (connectedLabel && !capturing && !previewBase64) {
+          void handleTakeScreenshot();
+        }
+      } else if (key === "c") {
+        e.preventDefault();
+        if (!connectedLabel) return;
+        if (isPickingElement) {
+          void CancelDOMPicker()
+            .catch(() => {})
+            .finally(() => {
+              isPickingElement = false;
+            });
+        } else {
+          void StartDOMPicker()
+            .then(() => {
+              isPickingElement = true;
+              statusMessage =
+                "DOM Picker active — click any element on the page (Esc to cancel).";
+            })
+            .catch((err) => {
+              errorMessage = String(err);
+            });
+        }
+      }
+    };
+    window.addEventListener("keydown", handleGlobalShortcuts);
+
     return () => {
+      window.removeEventListener("keydown", handleGlobalShortcuts);
       stopPreviewClock();
       if (recordingTimer) clearInterval(recordingTimer);
       if (telemetryRafId !== null) cancelAnimationFrame(telemetryRafId);
@@ -1506,6 +1713,7 @@
       {networkProfile}
       {networkErrors}
       {consoleLogs}
+      {sessionCaptures}
       {isPickingElement}
       {pickedElement}
       bind:editInnerText
@@ -1530,6 +1738,18 @@
           errorMessage = String(err);
         } finally {
           isPickingElement = false;
+        }
+      }}
+      onSelectDOMBySelector={async (selector) => {
+        errorMessage = "";
+        try {
+          const res = await SelectDOMElementBySelector(selector);
+          pickedElement = res;
+          editInnerText = res.innerText;
+          editOuterHTML = res.outerHtml;
+          domDiff = await GetDOMDiff();
+        } catch (err: any) {
+          errorMessage = String(err);
         }
       }}
       onResetDOMElement={async () => {
@@ -1595,6 +1815,10 @@
         consoleLogs = [];
       }}
       onExportLogs={handleExportLogs}
+      onOpenCapture={(cap) => void handleOpenSessionCapture(cap)}
+      onRemoveCapture={(id) => {
+        sessionCaptures = sessionCaptures.filter((c) => c.id !== id);
+      }}
     />
   </div>
 
@@ -1632,134 +1856,19 @@
   onToggleVote={handleToggleRoadmapVote}
 />
 
-<!-- Edit & Resend Request Modal -->
-{#if selectedNetErr}
-  <div
-    class="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-4"
-  >
-    <div
-      class="bg-slate-900 border border-slate-700 rounded-xl max-w-2xl w-full max-h-[90vh] flex flex-col shadow-2xl overflow-hidden"
-    >
-      <div
-        class="flex items-center justify-between px-4 py-3 border-b border-slate-800"
-      >
-        <h3 class="text-sm font-semibold text-slate-100">
-          Edit & Resend Request
-        </h3>
-        <button
-          onclick={() => (selectedNetErr = null)}
-          class="text-slate-400 hover:text-white cursor-pointer"
-        >
-          ✕
-        </button>
-      </div>
-
-      <div class="p-4 flex-1 overflow-y-auto flex flex-col gap-3 text-xs">
-        <div class="flex items-center gap-2">
-          <input
-            type="text"
-            bind:value={replayMethod}
-            class="w-20 bg-slate-950 border border-slate-700 rounded px-2.5 py-1.5 font-mono font-bold text-amber-300 uppercase"
-          />
-          <input
-            type="text"
-            bind:value={replayURL}
-            class="flex-1 bg-slate-950 border border-slate-700 rounded px-2.5 py-1.5 font-mono text-slate-100"
-          />
-        </div>
-
-        <div class="flex items-center gap-4 text-slate-300">
-          <label class="flex items-center gap-1.5 cursor-pointer">
-            <input
-              type="radio"
-              bind:group={replayMode}
-              value="backend"
-              class="accent-sky-500"
-            />
-            <span>Send via Backend (No CORS)</span>
-          </label>
-          <label class="flex items-center gap-1.5 cursor-pointer">
-            <input
-              type="radio"
-              bind:group={replayMode}
-              value="browser"
-              class="accent-sky-500"
-            />
-            <span>Send via Active Browser Context</span>
-          </label>
-        </div>
-
-        <div>
-          <div class="text-slate-400 mb-1">Headers (JSON):</div>
-          <textarea
-            rows="3"
-            bind:value={replayHeadersText}
-            class="w-full bg-slate-950 border border-slate-700 rounded p-2 font-mono text-slate-200 focus:outline-none focus:border-sky-500"
-          ></textarea>
-        </div>
-
-        <div>
-          <div class="text-slate-400 mb-1">Request Body / Payload:</div>
-          <textarea
-            rows="4"
-            bind:value={replayBody}
-            class="w-full bg-slate-950 border border-slate-700 rounded p-2 font-mono text-slate-200 focus:outline-none focus:border-sky-500"
-          ></textarea>
-        </div>
-
-        {#if replayResult}
-          <div
-            class="bg-slate-950 border border-slate-800 rounded-lg p-3 flex flex-col gap-1.5"
-          >
-            <div class="flex items-center justify-between">
-              <span
-                class="font-mono font-bold {replayResult.status >= 200 &&
-                replayResult.status < 300
-                  ? 'text-emerald-400'
-                  : 'text-rose-400'}"
-              >
-                {replayResult.status
-                  ? `${replayResult.status} ${replayResult.statusText}`
-                  : "Request Error"}
-              </span>
-              <span class="text-slate-500">
-                {replayResult.durationMs} ms • via {replayResult.modeUsed}
-              </span>
-            </div>
-            {#if replayResult.error}
-              <div class="text-rose-300 font-mono">{replayResult.error}</div>
-            {:else}
-              <pre
-                class="max-h-40 overflow-auto bg-slate-900 p-2 rounded text-[11px] font-mono text-slate-200">{replayResult
-                  .body.length > 100_000
-                  ? replayResult.body.slice(0, 100_000) +
-                    `\n\n… [truncated in UI preview — ${replayResult.body.length} chars total]`
-                  : replayResult.body}</pre>
-            {/if}
-          </div>
-        {/if}
-      </div>
-
-      <div
-        class="flex items-center justify-end gap-2 px-4 py-3 border-t border-slate-800 bg-slate-900"
-      >
-        <button
-          onclick={() => (selectedNetErr = null)}
-          class="px-3 py-1.5 rounded-lg text-xs bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
-        >
-          Close
-        </button>
-        <button
-          onclick={handleRunReplay}
-          disabled={replaying}
-          class="px-4 py-1.5 rounded-lg text-xs font-semibold bg-sky-500 hover:bg-sky-400 disabled:opacity-50 text-slate-950 cursor-pointer"
-        >
-          {replaying ? "Sending..." : "Send Request"}
-        </button>
-      </div>
-    </div>
-  </div>
-{/if}
+<!-- Failed Request Inspector & Replay Modal (Spec 4.3) -->
+<RequestResendModal
+  netErr={selectedNetErr}
+  {replaying}
+  {replayResult}
+  onClose={() => (selectedNetErr = null)}
+  onSend={handleRunReplay}
+  onAttachToReport={(summary) => {
+    attachedReplaySummary = summary;
+    statusMessage =
+      "Replay result attached — will be included in your next Bug Report export.";
+  }}
+/>
 
 <!-- Wireless ADB QR Pairing Modal -->
 {#if pairingSession}
@@ -1803,20 +1912,20 @@
   </div>
 {/if}
 
-<!-- Screenshot Preview Modal -->
+<!-- Screenshot Annotator + 280px Bug Report Export Sidebar Modal (Spec 4.5, 4.7, 5.3) -->
 {#if previewBase64}
   <div
     class="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-4"
   >
     <div
-      class="bg-slate-900 border border-slate-700 rounded-xl max-w-5xl w-full max-h-[92vh] flex flex-col shadow-2xl overflow-hidden text-left"
+      class="bg-slate-900 border border-slate-700 rounded-xl max-w-6xl w-full max-h-[94vh] flex flex-col shadow-2xl overflow-hidden text-left"
     >
       <div
         class="flex items-center justify-between px-4 py-3 border-b border-slate-800"
       >
         <div class="text-left min-w-0">
           <h3 class="text-sm font-semibold text-slate-100">
-            Screenshot Preview
+            Screenshot Annotator &amp; Bug Report Builder
           </h3>
           <p class="text-xs text-slate-400 truncate max-w-2xl">
             {connectedLabel} — {connectedURL}
@@ -1833,10 +1942,37 @@
         </button>
       </div>
 
-      <div class="flex-1 overflow-y-auto p-3 bg-slate-950/90">
-        <ScreenshotAnnotator
-          imageBase64={previewBase64}
-          onExport={(updated) => (annotatedBase64 = updated)}
+      <div
+        class="flex-1 overflow-y-auto flex flex-col lg:flex-row bg-slate-950/90 min-h-0"
+      >
+        <div class="flex-1 p-3 overflow-y-auto min-w-0">
+          <ScreenshotAnnotator
+            imageBase64={previewBase64}
+            onExport={(updated) => {
+              annotatedBase64 = updated;
+              if (activeCaptureId) {
+                sessionCaptures = sessionCaptures.map((c) =>
+                  c.id === activeCaptureId ? { ...c, imageBase64: updated } : c,
+                );
+              }
+            }}
+          />
+        </div>
+
+        <ExportSidebar
+          defaultTitle={defaultBugTitle}
+          networkCount={networkErrors.length}
+          consoleErrorCount={consoleErrWarnCount}
+          hasDOMDiff={Boolean(domDiff?.hasChanges)}
+          hasReplayNote={Boolean(attachedReplaySummary)}
+          hasImage={true}
+          {copyReportSuccess}
+          {savedBundlePath}
+          busy={exportingReport}
+          onCopyReport={(opts) =>
+            handleCopyBugReport(opts, annotatedBase64 || previewBase64 || "")}
+          onSaveZip={(opts) =>
+            handleSaveBugZip(opts, annotatedBase64 || previewBase64 || "")}
         />
       </div>
 
@@ -1844,12 +1980,12 @@
         <div
           class="px-4 py-2 bg-emerald-950/50 border-t border-emerald-800/60 text-xs text-emerald-300 truncate"
         >
-          Saved to: <span class="font-mono">{savedPath}</span>
+          Saved PNG to: <span class="font-mono">{savedPath}</span>
         </div>
       {/if}
 
       <div
-        class="flex items-center justify-between px-4 py-3 border-t border-slate-800 bg-slate-900"
+        class="flex items-center justify-between px-4 py-2.5 border-t border-slate-800 bg-slate-900"
       >
         <button
           onclick={handleTakeScreenshot}
@@ -1862,14 +1998,14 @@
         <div class="flex items-center gap-2">
           <button
             onclick={handleCopyClipboard}
-            class="px-4 py-1.5 rounded-lg text-xs font-semibold bg-sky-500 hover:bg-sky-400 text-slate-950 transition cursor-pointer"
+            class="px-3.5 py-1.5 rounded-lg text-xs font-medium bg-slate-800 hover:bg-slate-700 text-sky-300 border border-slate-700 transition cursor-pointer"
           >
-            {copySuccess ? "✓ Copied to Clipboard!" : "Copy to Clipboard"}
+            {copySuccess ? "✓ Copied Image!" : "Copy Image Only"}
           </button>
 
           <button
             onclick={handleSaveFile}
-            class="px-4 py-1.5 rounded-lg text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white transition cursor-pointer"
+            class="px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white transition cursor-pointer"
           >
             Save PNG...
           </button>
@@ -1879,20 +2015,20 @@
   </div>
 {/if}
 
-<!-- Video Recording Preview Modal (Smooth 15 FPS HTTP MJPEG Stream) -->
+<!-- Video Recording Preview + 280px Bug Report Export Sidebar Modal -->
 {#if previewVideoPath && previewImgSrc}
   <div
     class="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-4"
   >
     <div
-      class="bg-slate-900 border border-slate-700 rounded-xl max-w-5xl w-full max-h-[92vh] flex flex-col shadow-2xl overflow-hidden text-left"
+      class="bg-slate-900 border border-slate-700 rounded-xl max-w-6xl w-full max-h-[94vh] flex flex-col shadow-2xl overflow-hidden text-left"
     >
       <div
         class="flex items-center justify-between px-4 py-3 border-b border-slate-800"
       >
         <div class="text-left min-w-0">
           <h3 class="text-sm font-semibold text-slate-100">
-            Screen Recording Preview
+            Screen Recording Preview &amp; Bug Report Builder
           </h3>
           <p class="text-xs text-slate-400 truncate max-w-2xl">
             {activeEncoderLabel} • Duration: {videoDurationSec.toFixed(1)}s •
@@ -1909,45 +2045,65 @@
       </div>
 
       <div
-        class="flex-1 overflow-y-auto p-4 bg-slate-950/95 flex flex-col items-center justify-center gap-3"
+        class="flex-1 overflow-y-auto flex flex-col lg:flex-row bg-slate-950/95 min-h-0"
       >
-        <img
-          src={previewImgSrc}
-          alt="Screen recording preview"
-          onerror={() => {
-            if (previewStreamBase && videoDurationSec > 0) {
-              const fallbackAt = Math.max(0, videoDurationSec - 0.3);
-              previewImgSrc = `${previewStreamBase}/frame?at=${fallbackAt.toFixed(2)}&fallback=1`;
-            }
-          }}
-          class="max-h-[54vh] w-auto max-w-full rounded-lg border border-slate-800 bg-black shadow-lg object-contain select-none"
-        />
-
-        <!-- Play / Pause & Timeline Scrubber Controls -->
         <div
-          class="w-full max-w-3xl flex items-center gap-3 bg-slate-900 border border-slate-800 rounded-lg px-3 py-2 text-xs"
+          class="flex-1 p-4 flex flex-col items-center justify-center gap-3 min-w-0"
         >
-          <button
-            onclick={togglePreviewPlayback}
-            class="px-3 py-1 rounded bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold cursor-pointer shrink-0"
-          >
-            {isPlayingPreview ? "⏸ Pause" : "▶ Play"}
-          </button>
-
-          <input
-            type="range"
-            min="0"
-            max={videoDurationSec}
-            step="0.1"
-            bind:value={currentSec}
-            oninput={() => pausePreviewPlayback()}
-            class="flex-1 accent-sky-500 cursor-pointer"
+          <img
+            src={previewImgSrc}
+            alt="Screen recording preview"
+            onerror={() => {
+              if (previewStreamBase && videoDurationSec > 0) {
+                const fallbackAt = Math.max(0, videoDurationSec - 0.3);
+                previewImgSrc = `${previewStreamBase}/frame?at=${fallbackAt.toFixed(2)}&fallback=1`;
+              }
+            }}
+            class="max-h-[52vh] w-auto max-w-full rounded-lg border border-slate-800 bg-black shadow-lg object-contain select-none"
           />
 
-          <span class="font-mono text-slate-300 shrink-0">
-            {currentSec.toFixed(1)}s / {videoDurationSec.toFixed(1)}s
-          </span>
+          <!-- Play / Pause & Timeline Scrubber Controls -->
+          <div
+            class="w-full max-w-3xl flex items-center gap-3 bg-slate-900 border border-slate-800 rounded-lg px-3 py-2 text-xs"
+          >
+            <button
+              onclick={togglePreviewPlayback}
+              class="px-3 py-1 rounded bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold cursor-pointer shrink-0"
+            >
+              {isPlayingPreview ? "⏸ Pause" : "▶ Play"}
+            </button>
+
+            <input
+              type="range"
+              min="0"
+              max={videoDurationSec}
+              step="0.1"
+              bind:value={currentSec}
+              oninput={() => pausePreviewPlayback()}
+              class="flex-1 accent-sky-500 cursor-pointer"
+            />
+
+            <span class="font-mono text-slate-300 shrink-0">
+              {currentSec.toFixed(1)}s / {videoDurationSec.toFixed(1)}s
+            </span>
+          </div>
         </div>
+
+        <ExportSidebar
+          defaultTitle={defaultBugTitle}
+          networkCount={networkErrors.length}
+          consoleErrorCount={consoleErrWarnCount}
+          hasDOMDiff={Boolean(domDiff?.hasChanges)}
+          hasReplayNote={Boolean(attachedReplaySummary)}
+          hasImage={false}
+          {copyReportSuccess}
+          {savedBundlePath}
+          busy={exportingReport}
+          onCopyReport={(opts) =>
+            handleCopyBugReport(opts, "", previewVideoPath || "")}
+          onSaveZip={(opts) =>
+            handleSaveBugZip(opts, "", previewVideoPath || "")}
+        />
       </div>
 
       {#if videoSavedPath}

@@ -459,6 +459,10 @@ func (c *Client) CancelElementPicker() error {
 	})
 }
 
+func (c *Client) SelectElementBySelector(selector string) (protocol.DOMElementState, error) {
+	return c.dom.SelectBySelector(c.evalJS, selector)
+}
+
 func (c *Client) UpdateElementAttribute(key, value string) (protocol.DOMElementState, error) {
 	return c.dom.Mutate(c.evalJS, "set_attr", key, value)
 }

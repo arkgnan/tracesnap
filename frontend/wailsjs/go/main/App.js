@@ -26,6 +26,10 @@ export function ConnectMobileTab(arg1, arg2) {
   return window['go']['main']['App']['ConnectMobileTab'](arg1, arg2);
 }
 
+export function CopyBugReportToClipboard(arg1, arg2) {
+  return window['go']['main']['App']['CopyBugReportToClipboard'](arg1, arg2);
+}
+
 export function CopyScreenshotToClipboard(arg1) {
   return window['go']['main']['App']['CopyScreenshotToClipboard'](arg1);
 }
@@ -130,6 +134,10 @@ export function SaveAppConfig(arg1) {
   return window['go']['main']['App']['SaveAppConfig'](arg1);
 }
 
+export function SaveBugReportBundle(arg1) {
+  return window['go']['main']['App']['SaveBugReportBundle'](arg1);
+}
+
 export function SaveRecordingFile(arg1) {
   return window['go']['main']['App']['SaveRecordingFile'](arg1);
 }
@@ -140,6 +148,10 @@ export function SaveScreenshot(arg1) {
 
 export function ScanLocalDevPorts() {
   return window['go']['main']['App']['ScanLocalDevPorts']();
+}
+
+export function SelectDOMElementBySelector(arg1) {
+  return window['go']['main']['App']['SelectDOMElementBySelector'](arg1);
 }
 
 export function SetNetworkCondition(arg1) {
