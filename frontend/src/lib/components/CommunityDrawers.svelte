@@ -54,8 +54,8 @@
         {
             id: "gh-2",
             versionGroup: "v1.1+",
-            title: "In-App Video Trimmer",
-            desc: "Simple video trimmer inside the session preview/gallery to cut irrelevant leading or trailing seconds before exporting MP4.",
+            title: "In-App Lightweight Video Editor (Trim, Cut, Speed Up & Delete)",
+            desc: "Lightweight timeline editor inside the video preview to trim, split/cut segments, delete unwanted middle sections, and speed up specific clips before exporting MP4.",
             status: "Up Next",
             baseVotes: 0,
             githubIssueNumber: 2,

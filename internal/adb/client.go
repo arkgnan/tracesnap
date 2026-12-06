@@ -262,24 +262,28 @@ func (c *Client) shellDirect(serial, command string) (string, error) {
 	return string(out), err
 }
 
-func (c *Client) ForwardAbstractSocket(serial, abstractName string) (int, error) {
-	activeSerial, err := c.EnsureConnected(serial)
+func (c *Client) listForwardMap(serial string) map[string]int {
+	out := make(map[string]int)
+	existing, err := c.HostCommand(fmt.Sprintf("host-serial:%s:list-forward", serial))
 	if err != nil {
-		return 0, err
+		return out
 	}
-	serial = activeSerial
-
-	// Pakai ulang port forward yang sudah terdaftar pada transport aktif;
-	// validasi HTTP dilakukan oleh pemanggil (ResolveChromiumTabWebSocket) tanpa koneksi TCP kosong.
-	if existing, err := c.HostCommand(fmt.Sprintf("host-serial:%s:list-forward", serial)); err == nil {
-		target := "localabstract:" + abstractName
-		for _, line := range strings.Split(existing, "\n") {
-			fields := strings.Fields(line)
-			if len(fields) >= 3 && fields[2] == target && strings.HasPrefix(fields[1], "tcp:") {
-				if port, err := strconv.Atoi(strings.TrimPrefix(fields[1], "tcp:")); err == nil && port > 0 {
-					return port, nil
-				}
+	for _, line := range strings.Split(existing, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) >= 3 && strings.HasPrefix(fields[1], "tcp:") && strings.HasPrefix(fields[2], "localabstract:") {
+			if port, err := strconv.Atoi(strings.TrimPrefix(fields[1], "tcp:")); err == nil && port > 0 {
+				sock := strings.TrimPrefix(fields[2], "localabstract:")
+				out[sock] = port
 			}
+		}
+	}
+	return out
+}
+
+func (c *Client) forwardAbstractSocketDirect(serial, abstractName string, existing map[string]int) (int, error) {
+	if existing != nil {
+		if port, ok := existing[abstractName]; ok && port > 0 {
+			return port, nil
 		}
 	}
 
@@ -294,7 +298,6 @@ func (c *Client) ForwardAbstractSocket(serial, abstractName string) (int, error)
 	if err := sendPacket(conn, cmd); err != nil {
 		return 0, err
 	}
-	// Server ADB mengirim OKAY dua kali (router + forward handler) sebelum nomor port
 	if err := expectOKAY(conn); err != nil {
 		return 0, err
 	}
@@ -306,6 +309,14 @@ func (c *Client) ForwardAbstractSocket(serial, abstractName string) (int, error)
 		return 0, err
 	}
 	return strconv.Atoi(strings.TrimSpace(portStr))
+}
+
+func (c *Client) ForwardAbstractSocket(serial, abstractName string) (int, error) {
+	activeSerial, err := c.EnsureConnected(serial)
+	if err != nil {
+		return 0, err
+	}
+	return c.forwardAbstractSocketDirect(activeSerial, abstractName, c.listForwardMap(activeSerial))
 }
 
 func isSafeAndroidPackage(pkg string) bool {

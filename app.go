@@ -59,7 +59,7 @@ func NewApp() *App {
 		forwarder: adb.NewForwarder(adbCli),
 		wireless:  adb.NewWirelessManager(env.ADB.Path),
 		launcher:  desktop.NewLauncher(),
-		scrcpy:    media.NewScrcpyManager(env.Scrcpy.Path),
+		scrcpy:    media.NewScrcpyManager(env.Scrcpy.Path, env.ADB.Path),
 		session:   sm,
 		recorder:  rec,
 		cfgStore:  cfgStore,
@@ -83,6 +83,7 @@ func (a *App) applyEnvironmentPaths(env sysbin.EnvironmentStatus) {
 	if env.ADB.Available {
 		a.adbClient.SetADBPath(env.ADB.Path)
 		a.wireless.SetADBPath(env.ADB.Path)
+		a.scrcpy.SetADBPath(env.ADB.Path)
 	}
 	if env.Scrcpy.Available {
 		a.scrcpy.SetScrcpyPath(env.Scrcpy.Path)
@@ -229,13 +230,17 @@ func (a *App) StopWirelessPairing() {
 // --- Showcase Mode (scrcpy) ---
 
 func (a *App) StartShowcaseMode(opts media.ShowcaseOptions) error {
+	origSerial := opts.Serial
 	if opts.Serial != "" {
 		if activeSerial, err := a.adbClient.EnsureConnected(opts.Serial); err == nil && activeSerial != "" {
 			opts.Serial = activeSerial
 		}
 	}
-	return a.scrcpy.StartShowcase(opts, func(serial string) {
-		wailsRuntime.EventsEmit(a.ctx, "showcase:closed", serial)
+	return a.scrcpy.StartShowcase(opts, func(closedSerial string) {
+		wailsRuntime.EventsEmit(a.ctx, "showcase:closed", closedSerial)
+		if origSerial != "" && origSerial != closedSerial {
+			wailsRuntime.EventsEmit(a.ctx, "showcase:closed", origSerial)
+		}
 	})
 }
 

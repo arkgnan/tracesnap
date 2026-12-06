@@ -96,8 +96,7 @@
   let detectedPorts = $state<number[]>([]);
   let loadingDevices = $state(false);
 
-  // Workspace Layout Mode & Desktop Viewport Presets (Spec 3, 4.1, 5.2)
-  let workspaceMode = $state<"split" | "mobile" | "desktop">("split");
+  // Desktop Viewport Presets (Spec 3, 4.1)
   let desktopViewportPreset = $state<string>("native");
 
   const desktopViewportPresets = [
@@ -234,9 +233,11 @@
     });
   }
 
-  // Screenshot, Session Captures & Bug Report Export State
+  // Screenshot, Session Captures & Bug Report Export State (capped to preserve 45-75 MB RAM target)
+  const MAX_SESSION_CAPTURES = 15;
   let sessionCaptures = $state.raw<SessionCaptureItem[]>([]);
   let activeCaptureId = $state<string>("");
+  let annotatorRef = $state<{ flushPNG: () => string } | null>(null);
   let capturing = $state(false);
   let previewBase64 = $state<string | null>(null);
   let annotatedBase64 = $state<string | null>(null);
@@ -271,12 +272,40 @@
   let bootstrapError = $state<string>("");
 
   // Screen Recording (Smooth 15 FPS HTTP MJPEG Stream Preview)
-  const recordingPresets = [
-    { value: "standard_1080p30", label: "Standard HD 1080p 30fps (Default)" },
-    { value: "compact_720p30", label: "Compact 720p 30fps" },
-    { value: "compact_720p60", label: "Compact Smooth 720p 60fps" },
-    { value: "fullhd_1080p60", label: "Full HD Smooth 1080p 60fps" },
-  ] as const;
+  function detectDefaultRecordingPreset():
+    | "standard_1080p30"
+    | "compact_720p30" {
+    if (typeof window === "undefined" || !window.screen) {
+      return "standard_1080p30";
+    }
+    const dpr = window.devicePixelRatio || 1;
+    const physW = Math.round(window.screen.width * dpr);
+    const physH = Math.round(window.screen.height * dpr);
+    const longSide = Math.max(physW, physH);
+    const shortSide = Math.min(physW, physH);
+    return longSide >= 1920 && shortSide >= 1080
+      ? "standard_1080p30"
+      : "compact_720p30";
+  }
+
+  const defaultRecordingPreset = detectDefaultRecordingPreset();
+  const recordingPresets =
+    defaultRecordingPreset === "compact_720p30"
+      ? ([
+          { value: "compact_720p30", label: "Compact 720p 30fps (Default)" },
+          { value: "compact_720p60", label: "Compact Smooth 720p 60fps" },
+          { value: "standard_1080p30", label: "Standard HD 1080p 30fps" },
+          { value: "fullhd_1080p60", label: "Full HD Smooth 1080p 60fps" },
+        ] as const)
+      : ([
+          {
+            value: "standard_1080p30",
+            label: "Standard HD 1080p 30fps (Default)",
+          },
+          { value: "compact_720p30", label: "Compact 720p 30fps" },
+          { value: "compact_720p60", label: "Compact Smooth 720p 60fps" },
+          { value: "fullhd_1080p60", label: "Full HD Smooth 1080p 60fps" },
+        ] as const);
 
   let previewVideoPath = $state<string | null>(null);
   let previewStreamBase = $state<string>("");
@@ -288,7 +317,7 @@
   let previewClockTimer: ReturnType<typeof setInterval> | null = null;
   let scrubDebounceTimer: ReturnType<typeof setTimeout> | null = null;
 
-  let recordingPreset = $state<string>("standard_1080p30");
+  let recordingPreset = $state<string>(defaultRecordingPreset);
   let activeEncoderLabel = $state<string>("");
   let isRecording = $state<boolean>(false);
   let isStopping = $state<boolean>(false);
@@ -430,7 +459,10 @@
           durationSec: videoDurationSec,
           presetLabel,
         };
-        sessionCaptures = [capItem, ...sessionCaptures].slice(0, 50);
+        sessionCaptures = [capItem, ...sessionCaptures].slice(
+        0,
+        MAX_SESSION_CAPTURES,
+      );
         startPreviewPlayback(0);
       }
     } catch (err: any) {
@@ -883,7 +915,10 @@
         url: connectedURL,
         imageBase64: raw,
       };
-      sessionCaptures = [capItem, ...sessionCaptures].slice(0, 50);
+      sessionCaptures = [capItem, ...sessionCaptures].slice(
+        0,
+        MAX_SESSION_CAPTURES,
+      );
     } catch (err: any) {
       errorMessage = `Failed to capture screenshot: ${err}`;
     } finally {
@@ -1046,8 +1081,12 @@
     }
   }
 
+  function getLatestAnnotatedPNG(): string {
+    return annotatorRef?.flushPNG() || annotatedBase64 || previewBase64 || "";
+  }
+
   async function handleCopyClipboard() {
-    const targetImg = annotatedBase64 || previewBase64;
+    const targetImg = getLatestAnnotatedPNG();
     if (!targetImg) return;
     errorMessage = "";
     try {
@@ -1060,7 +1099,7 @@
   }
 
   async function handleSaveFile() {
-    const targetImg = annotatedBase64 || previewBase64;
+    const targetImg = getLatestAnnotatedPNG();
     if (!targetImg) return;
     errorMessage = "";
     try {
@@ -1360,7 +1399,6 @@
   <!-- ZONE A: Top Control Bar -->
   <TopControlBar
     appVersion={storeInfo?.appVersion ?? "1.0.0"}
-    {workspaceMode}
     {isRecording}
     {isStopping}
     {recordingSeconds}
@@ -1373,7 +1411,6 @@
     {capturing}
     {loadingDevices}
     {hasUnreadWhatsNew}
-    onWorkspaceModeChange={(m) => (workspaceMode = m)}
     onPresetChange={(val) => {
       recordingPreset = val;
     }}
@@ -1442,16 +1479,11 @@
   <!-- Main Workspace -->
   <div class="p-4 flex-1 flex flex-col gap-4 overflow-y-auto">
     <!-- Device & Browser Grid -->
-    <div
-      class="grid grid-cols-1 {workspaceMode === 'split'
-        ? 'md:grid-cols-2'
-        : ''} gap-4"
-    >
-      {#if workspaceMode !== "desktop"}
-        <!-- LEFT COLUMN: Mobile Devices (ADB) + Showcase + Local Tunnel -->
-        <section
-          class="bg-slate-900/80 border border-slate-800 rounded-xl p-4 flex flex-col gap-3"
-        >
+    <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+      <!-- LEFT COLUMN: Mobile Devices (ADB) + Showcase + Local Tunnel -->
+      <section
+        class="bg-slate-900/80 border border-slate-800 rounded-xl p-4 flex flex-col gap-3"
+      >
           <div class="flex items-center justify-between">
             <h2
               class="text-xs font-semibold tracking-wider uppercase text-slate-400"
@@ -1773,14 +1805,12 @@
               </div>
             {/each}
           {/if}
-        </section>
-      {/if}
+      </section>
 
-      {#if workspaceMode !== "mobile"}
-        <!-- RIGHT COLUMN: Desktop Browsers (Isolated Launcher) -->
-        <section
-          class="bg-slate-900/80 border border-slate-800 rounded-xl p-4 flex flex-col gap-3"
-        >
+      <!-- RIGHT COLUMN: Desktop Browsers (Isolated Launcher) -->
+      <section
+        class="bg-slate-900/80 border border-slate-800 rounded-xl p-4 flex flex-col gap-3"
+      >
           <div class="flex flex-wrap items-center justify-between gap-2">
             <h2
               class="text-xs font-semibold tracking-wider uppercase text-slate-400"
@@ -1849,8 +1879,7 @@
               </div>
             {/each}
           </div>
-        </section>
-      {/if}
+      </section>
     </div>
 
     <!-- ZONE C: Real-Time Telemetry Workspace (4 Tabs + Virtualized Scrolling) -->
@@ -2066,10 +2095,10 @@
     class="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-4"
   >
     <div
-      class="bg-slate-900 border border-slate-700 rounded-xl max-w-6xl w-full max-h-[94vh] flex flex-col shadow-2xl overflow-hidden text-left"
+      class="bg-slate-900 border border-slate-700 rounded-xl max-w-6xl w-full h-[94vh] flex flex-col shadow-2xl overflow-hidden text-left"
     >
       <div
-        class="flex items-center justify-between px-4 py-3 border-b border-slate-800"
+        class="flex items-center justify-between px-4 py-2.5 border-b border-slate-800 shrink-0"
       >
         <div class="text-left min-w-0">
           <h3 class="text-sm font-semibold text-slate-100">
@@ -2091,10 +2120,13 @@
       </div>
 
       <div
-        class="flex-1 overflow-y-auto flex flex-col lg:flex-row bg-slate-950/90 min-h-0"
+        class="flex-1 flex flex-col md:flex-row overflow-y-auto md:overflow-hidden bg-slate-950/90 min-h-0"
       >
-        <div class="flex-1 p-3 overflow-y-auto min-w-0">
+        <div
+          class="flex-1 p-2.5 flex flex-col min-w-0 min-h-[340px] md:min-h-0 overflow-hidden"
+        >
           <ScreenshotAnnotator
+            bind:this={annotatorRef}
             imageBase64={previewBase64}
             onExport={(updated) => {
               annotatedBase64 = updated;
@@ -2118,22 +2150,22 @@
           {savedBundlePath}
           busy={exportingReport}
           onCopyReport={(opts) =>
-            handleCopyBugReport(opts, annotatedBase64 || previewBase64 || "")}
+            handleCopyBugReport(opts, getLatestAnnotatedPNG())}
           onSaveZip={(opts) =>
-            handleSaveBugZip(opts, annotatedBase64 || previewBase64 || "")}
+            handleSaveBugZip(opts, getLatestAnnotatedPNG())}
         />
       </div>
 
       {#if savedPath}
         <div
-          class="px-4 py-2 bg-emerald-950/50 border-t border-emerald-800/60 text-xs text-emerald-300 truncate"
+          class="px-4 py-2 bg-emerald-950/50 border-t border-emerald-800/60 text-xs text-emerald-300 truncate shrink-0"
         >
           Saved PNG to: <span class="font-mono">{savedPath}</span>
         </div>
       {/if}
 
       <div
-        class="flex items-center justify-between px-4 py-2.5 border-t border-slate-800 bg-slate-900"
+        class="flex items-center justify-between px-4 py-2.5 border-t border-slate-800 bg-slate-900 shrink-0"
       >
         <button
           onclick={handleTakeScreenshot}
@@ -2169,10 +2201,10 @@
     class="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-4"
   >
     <div
-      class="bg-slate-900 border border-slate-700 rounded-xl max-w-6xl w-full max-h-[94vh] flex flex-col shadow-2xl overflow-hidden text-left"
+      class="bg-slate-900 border border-slate-700 rounded-xl max-w-6xl w-full h-[94vh] flex flex-col shadow-2xl overflow-hidden text-left"
     >
       <div
-        class="flex items-center justify-between px-4 py-3 border-b border-slate-800"
+        class="flex items-center justify-between px-4 py-2.5 border-b border-slate-800 shrink-0"
       >
         <div class="text-left min-w-0">
           <h3 class="text-sm font-semibold text-slate-100">
@@ -2193,10 +2225,10 @@
       </div>
 
       <div
-        class="flex-1 overflow-y-auto flex flex-col lg:flex-row bg-slate-950/95 min-h-0"
+        class="flex-1 flex flex-col md:flex-row overflow-y-auto md:overflow-hidden bg-slate-950/95 min-h-0"
       >
         <div
-          class="flex-1 p-4 flex flex-col items-center justify-center gap-3 min-w-0"
+          class="flex-1 p-3 flex flex-col items-center justify-center gap-2.5 min-w-0 min-h-[300px] md:min-h-0 overflow-hidden"
         >
           <img
             src={previewImgSrc}
@@ -2207,12 +2239,12 @@
                 previewImgSrc = `${previewStreamBase}/frame?at=${fallbackAt.toFixed(2)}&fallback=1`;
               }
             }}
-            class="max-h-[52vh] w-auto max-w-full rounded-lg border border-slate-800 bg-black shadow-lg object-contain select-none"
+            class="flex-1 min-h-0 max-h-full w-auto max-w-full rounded-lg border border-slate-800 bg-black shadow-lg object-contain select-none"
           />
 
           <!-- Play / Pause & Timeline Scrubber Controls -->
           <div
-            class="w-full max-w-3xl flex items-center gap-3 bg-slate-900 border border-slate-800 rounded-lg px-3 py-2 text-xs"
+            class="w-full max-w-3xl shrink-0 flex items-center gap-3 bg-slate-900 border border-slate-800 rounded-lg px-3 py-2 text-xs"
           >
             <button
               onclick={togglePreviewPlayback}
@@ -2256,14 +2288,14 @@
 
       {#if videoSavedPath}
         <div
-          class="px-4 py-2 bg-emerald-950/50 border-t border-emerald-800/60 text-xs text-emerald-300 truncate"
+          class="px-4 py-2 bg-emerald-950/50 border-t border-emerald-800/60 text-xs text-emerald-300 truncate shrink-0"
         >
           Video saved to: <span class="font-mono">{videoSavedPath}</span>
         </div>
       {/if}
 
       <div
-        class="flex items-center justify-between px-4 py-3 border-t border-slate-800 bg-slate-900"
+        class="flex items-center justify-between px-4 py-3 border-t border-slate-800 bg-slate-900 shrink-0"
       >
         <button
           onclick={closeVideoPreview}

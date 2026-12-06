@@ -71,7 +71,7 @@
 </script>
 
 <aside
-    class="w-full lg:w-[280px] shrink-0 bg-slate-900 border-t lg:border-t-0 lg:border-l border-slate-800 p-3.5 flex flex-col gap-3 text-xs text-left"
+    class="w-full md:w-[250px] lg:w-[280px] shrink-0 overflow-y-auto bg-slate-900 border-t md:border-t-0 md:border-l border-slate-800 p-3 flex flex-col gap-2.5 text-xs text-left"
 >
     <div>
         <div

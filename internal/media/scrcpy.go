@@ -2,8 +2,11 @@ package media
 
 import (
 	"fmt"
+	"os"
 	"os/exec"
 	"sync"
+
+	"tracesnap/internal/sysbin"
 )
 
 type ShowcaseOptions struct {
@@ -17,16 +20,18 @@ type ShowcaseOptions struct {
 
 type ScrcpyManager struct {
 	scrcpyPath string
+	adbPath    string
 	mu         sync.Mutex
 	sessions   map[string]*exec.Cmd
 }
 
-func NewScrcpyManager(scrcpyPath string) *ScrcpyManager {
+func NewScrcpyManager(scrcpyPath, adbPath string) *ScrcpyManager {
 	if scrcpyPath == "" {
 		scrcpyPath = "scrcpy"
 	}
 	return &ScrcpyManager{
 		scrcpyPath: scrcpyPath,
+		adbPath:    adbPath,
 		sessions:   make(map[string]*exec.Cmd),
 	}
 }
@@ -37,6 +42,15 @@ func (m *ScrcpyManager) SetScrcpyPath(scrcpyPath string) {
 	}
 	m.mu.Lock()
 	m.scrcpyPath = scrcpyPath
+	m.mu.Unlock()
+}
+
+func (m *ScrcpyManager) SetADBPath(adbPath string) {
+	if adbPath == "" {
+		return
+	}
+	m.mu.Lock()
+	m.adbPath = adbPath
 	m.mu.Unlock()
 }
 
@@ -73,7 +87,16 @@ func (m *ScrcpyManager) StartShowcase(opts ShowcaseOptions, onClosed func(serial
 		args = append(args, "--stay-awake")
 	}
 
-	cmd := exec.Command(m.scrcpyPath, args...)
+	m.mu.Lock()
+	binPath := m.scrcpyPath
+	adbBin := m.adbPath
+	m.mu.Unlock()
+
+	cmd := exec.Command(binPath, args...)
+	sysbin.HideConsoleWindow(cmd)
+	if adbBin != "" {
+		cmd.Env = append(os.Environ(), "ADB="+adbBin)
+	}
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("gagal menjalankan scrcpy: %w", err)
 	}

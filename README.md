@@ -43,16 +43,16 @@
 * Launch **TraceSnap** from Launchpad or the Applications folder.
 
 ## Building from Source (Development)
-Ensure Go 1.27+, Node.js 22+, and Wails CLI v2 are installed:
+Ensure **Go 1.26+**, **Bun** (or Node.js 22+), and **Wails CLI v2** are installed:
 ```bash
 # 1. Install frontend dependencies
-cd frontend && npm install && cd ..
+bun install --cwd frontend
 
-# 2. Run in development mode
-wails dev
+# 2. Run in development mode (use -tags webkit2_41 on Ubuntu 24.04+ / Fedora 40+ / Arch)
+wails dev -tags webkit2_41
 
 # 3. Build production binary
-wails build
+wails build -tags webkit2_41
 ```
 
 ## License & Third-Party Attribution

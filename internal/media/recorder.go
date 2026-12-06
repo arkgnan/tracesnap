@@ -57,7 +57,7 @@ var presetCatalog = map[QualityPreset]presetSpec{
 		Height:        720,
 		FPS:           30,
 		Bitrate:       "1800k",
-		MobileBitrate: "900k",
+		MobileBitrate: "1600k",
 		MaxRate:       "2500k",
 		BufSize:       "5000k",
 		CRF:           "26",
@@ -66,7 +66,7 @@ var presetCatalog = map[QualityPreset]presetSpec{
 		Height:        720,
 		FPS:           60,
 		Bitrate:       "2800k",
-		MobileBitrate: "1500k",
+		MobileBitrate: "2400k",
 		MaxRate:       "3800k",
 		BufSize:       "7600k",
 		CRF:           "25",
@@ -75,7 +75,7 @@ var presetCatalog = map[QualityPreset]presetSpec{
 		Height:        1080,
 		FPS:           30,
 		Bitrate:       "3200k",
-		MobileBitrate: "2200k",
+		MobileBitrate: "3000k",
 		MaxRate:       "4500k",
 		BufSize:       "9000k",
 		CRF:           "24",
@@ -84,7 +84,7 @@ var presetCatalog = map[QualityPreset]presetSpec{
 		Height:        1080,
 		FPS:           60,
 		Bitrate:       "4800k",
-		MobileBitrate: "3600k",
+		MobileBitrate: "4500k",
 		MaxRate:       "6500k",
 		BufSize:       "13000k",
 		CRF:           "23",
@@ -415,7 +415,8 @@ func (r *RecorderManager) StartRecording(mode RecordingMode, preset QualityPrese
 			mobBitrate = spec.Bitrate
 		}
 		if r.scrcpyPath != "" {
-			maxSize := fmt.Sprintf("%d", spec.Height)
+			curW, curH, _, _ := detectMobileDisplay(ctx, r.adbPath, mobileSerial)
+			scrcpyMaxSize, _ := computeMobileRecordSizing(curW, curH, spec.Height)
 			maxFPS := fmt.Sprintf("%d", spec.FPS)
 			recTarget := outFile
 			if r.ffmpegPath != "" {
@@ -424,28 +425,38 @@ func (r *RecorderManager) StartRecording(mode RecordingMode, preset QualityPrese
 				recTarget = outFile + ".raw.mkv"
 				usedMKV = true
 			}
-			cmd = exec.CommandContext(ctx, r.scrcpyPath,
+			args := []string{
 				"-s", mobileSerial,
 				"--no-window",
 				"--no-audio",
-				"--max-size="+maxSize,
+			}
+			if scrcpyMaxSize > 0 {
+				args = append(args, "--max-size="+strconv.Itoa(scrcpyMaxSize))
+			}
+			args = append(args,
 				"--max-fps="+maxFPS,
 				"--video-bit-rate="+mobBitrate,
 				"--record="+recTarget,
 			)
+			cmd = exec.CommandContext(ctx, r.scrcpyPath, args...)
+			if r.adbPath != "" {
+				cmd.Env = append(os.Environ(), "ADB="+r.adbPath)
+			}
 			encLabel = "Zero-Copy H.264 Remux (scrcpy)"
 		} else if r.adbPath != "" {
 			usedADB = true
-			bpsStr := "2200000"
+			curW, curH, _, _ := detectMobileDisplay(ctx, r.adbPath, mobileSerial)
+			_, srSize := computeMobileRecordSizing(curW, curH, spec.Height)
+			bpsStr := "3000000"
 			if kbps, parseErr := strconv.Atoi(strings.TrimSuffix(mobBitrate, "k")); parseErr == nil && kbps > 0 {
 				bpsStr = strconv.Itoa(kbps * 1000)
 			}
-			cmd = exec.CommandContext(ctx, r.adbPath,
-				"-s", mobileSerial,
-				"shell", "screenrecord",
-				"--bit-rate", bpsStr,
-				"/sdcard/tracesnap_tmp.mp4",
-			)
+			args := []string{"-s", mobileSerial, "shell", "screenrecord"}
+			if srSize != "" {
+				args = append(args, "--size", srSize)
+			}
+			args = append(args, "--bit-rate", bpsStr, "/sdcard/tracesnap_tmp.mp4")
+			cmd = exec.CommandContext(ctx, r.adbPath, args...)
 			encLabel = "Android Hardware screenrecord"
 		} else {
 			cancel()
@@ -1548,6 +1559,153 @@ func (r *RecorderManager) buildScreencastFFmpegCmd(ctx context.Context, enc Enco
 	}
 
 	return exec.CommandContext(ctx, r.ffmpegPath, args...)
+}
+
+func roundTo8(v int) int {
+	if v <= 0 {
+		return 16
+	}
+	r := ((v + 4) / 8) * 8
+	if r < 16 {
+		return 16
+	}
+	return r
+}
+
+func parseSizeToken(val string) (w, h int, ok bool) {
+	val = strings.TrimSpace(val)
+	xIdx := strings.IndexAny(val, "xX")
+	if xIdx <= 0 {
+		return 0, 0, false
+	}
+	wStr := strings.TrimSpace(val[:xIdx])
+	rest := strings.TrimSpace(val[xIdx+1:])
+	if sp := strings.IndexAny(rest, " \t\r\n"); sp >= 0 {
+		rest = rest[:sp]
+	}
+	pw, errW := strconv.Atoi(wStr)
+	ph, errH := strconv.Atoi(rest)
+	if errW != nil || errH != nil || pw <= 0 || ph <= 0 {
+		return 0, 0, false
+	}
+	return pw, ph, true
+}
+
+func parseLeadingRotation(s string) (int, bool) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return -1, false
+	}
+	end := 0
+	for end < len(s) && s[end] >= '0' && s[end] <= '9' {
+		end++
+	}
+	if end == 0 {
+		return -1, false
+	}
+	r, err := strconv.Atoi(s[:end])
+	if err != nil || r < 0 || r > 3 {
+		return -1, false
+	}
+	return r, true
+}
+
+func parseMobileDisplayOutput(out string) (curW, curH int, isLandscape bool, ok bool) {
+	var physW, physH int
+	var ovrW, ovrH int
+	rot := -1
+
+	for _, rawLine := range strings.Split(out, "\n") {
+		line := strings.TrimSpace(rawLine)
+		if line == "" {
+			continue
+		}
+		if idx := strings.Index(line, "Override size:"); idx >= 0 {
+			if w, h, parsed := parseSizeToken(line[idx+len("Override size:"):]); parsed {
+				ovrW, ovrH = w, h
+			}
+		} else if idx := strings.Index(line, "Physical size:"); idx >= 0 {
+			if w, h, parsed := parseSizeToken(line[idx+len("Physical size:"):]); parsed {
+				physW, physH = w, h
+			}
+		}
+		if rot < 0 {
+			if idx := strings.Index(line, "mCurrentOrientation="); idx >= 0 {
+				if r, parsed := parseLeadingRotation(line[idx+len("mCurrentOrientation="):]); parsed {
+					rot = r
+				}
+			}
+		}
+		if rot < 0 {
+			if idx := strings.Index(line, "SurfaceOrientation:"); idx >= 0 {
+				if r, parsed := parseLeadingRotation(line[idx+len("SurfaceOrientation:"):]); parsed {
+					rot = r
+				}
+			}
+		}
+	}
+
+	baseW, baseH := physW, physH
+	if ovrW > 0 && ovrH > 0 {
+		baseW, baseH = ovrW, ovrH
+	}
+	if baseW <= 0 || baseH <= 0 {
+		return 0, 0, false, false
+	}
+
+	if rot == 1 || rot == 3 {
+		curW, curH = baseH, baseW
+	} else {
+		curW, curH = baseW, baseH
+	}
+	return curW, curH, curW > curH, true
+}
+
+func detectMobileDisplay(ctx context.Context, adbPath, serial string) (curW, curH int, isLandscape bool, ok bool) {
+	if adbPath == "" || serial == "" {
+		return 0, 0, false, false
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+
+	cmd := exec.CommandContext(
+		probeCtx,
+		adbPath,
+		"-s", serial,
+		"shell",
+		"wm size; dumpsys display | grep -m1 'mCurrentOrientation='; dumpsys input | grep -m1 'SurfaceOrientation:'",
+	)
+	sysbin.HideConsoleWindow(cmd)
+	out, err := cmd.Output()
+	if len(out) == 0 && err != nil {
+		return 0, 0, false, false
+	}
+	return parseMobileDisplayOutput(string(out))
+}
+
+func computeMobileRecordSizing(curW, curH, targetShort int) (scrcpyMaxSize int, screenrecordSize string) {
+	if targetShort <= 0 {
+		return 0, ""
+	}
+	if curW <= 0 || curH <= 0 {
+		return roundTo8(targetShort * 16 / 9), ""
+	}
+	if curW <= curH {
+		// Portrait: cap width ("bagian depan") to targetShort so long side preserves aspect ratio.
+		if curW <= targetShort {
+			return 0, ""
+		}
+		outW := roundTo8(targetShort)
+		outH := roundTo8(curH * targetShort / curW)
+		return outH, fmt.Sprintf("%dx%d", outW, outH)
+	}
+	// Landscape: match desktop height rule.
+	if curH <= targetShort {
+		return 0, ""
+	}
+	outH := roundTo8(targetShort)
+	outW := roundTo8(curW * targetShort / curH)
+	return outW, fmt.Sprintf("%dx%d", outW, outH)
 }
 
 func SaveRecordingTo(srcPath, destPath string) error {
