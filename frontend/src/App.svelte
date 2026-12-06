@@ -101,12 +101,54 @@
   let desktopViewportPreset = $state<string>("native");
 
   const desktopViewportPresets = [
-    { value: "native", label: "Responsive (Window)", w: 0, h: 0, dpr: 1, mobile: false },
-    { value: "mobile_390", label: "Mobile 390×844 (DPR 3)", w: 390, h: 844, dpr: 3, mobile: true },
-    { value: "mobile_360", label: "Android 360×800 (DPR 2.75)", w: 360, h: 800, dpr: 2.75, mobile: true },
-    { value: "tablet_768", label: "Tablet 768×1024 (DPR 2)", w: 768, h: 1024, dpr: 2, mobile: true },
-    { value: "laptop_1366", label: "Laptop 1366×768", w: 1366, h: 768, dpr: 1, mobile: false },
-    { value: "desktop_1440", label: "Desktop 1440×900", w: 1440, h: 900, dpr: 1, mobile: false },
+    {
+      value: "native",
+      label: "Responsive (Window)",
+      w: 0,
+      h: 0,
+      dpr: 1,
+      mobile: false,
+    },
+    {
+      value: "mobile_390",
+      label: "Mobile 390×844 (DPR 3)",
+      w: 390,
+      h: 844,
+      dpr: 3,
+      mobile: true,
+    },
+    {
+      value: "mobile_360",
+      label: "Android 360×800 (DPR 2.75)",
+      w: 360,
+      h: 800,
+      dpr: 2.75,
+      mobile: true,
+    },
+    {
+      value: "tablet_768",
+      label: "Tablet 768×1024 (DPR 2)",
+      w: 768,
+      h: 1024,
+      dpr: 2,
+      mobile: true,
+    },
+    {
+      value: "laptop_1366",
+      label: "Laptop 1366×768",
+      w: 1366,
+      h: 768,
+      dpr: 1,
+      mobile: false,
+    },
+    {
+      value: "desktop_1440",
+      label: "Desktop 1440×900",
+      w: 1440,
+      h: 900,
+      dpr: 1,
+      mobile: false,
+    },
   ] as const;
 
   // Phase 5 Modals & Drawers
@@ -314,7 +356,10 @@
     scrubDebounceTimer = setTimeout(() => {
       scrubDebounceTimer = null;
       if (previewStreamBase) {
-        const safeAt = Math.min(currentSec, Math.max(0, videoDurationSec - 0.15));
+        const safeAt = Math.min(
+          currentSec,
+          Math.max(0, videoDurationSec - 0.15),
+        );
         previewImgSrc = `${previewStreamBase}/frame?at=${safeAt.toFixed(2)}&t=${Date.now()}`;
       }
     }, 80);
@@ -878,7 +923,9 @@
       const top = networkErrors[0];
       return `${top.status || "ERR"} ${top.statusText || top.method} on ${connectedLabel || top.url}`;
     }
-    return connectedLabel ? `Issue on ${connectedLabel}` : "UI / Functional Bug";
+    return connectedLabel
+      ? `Issue on ${connectedLabel}`
+      : "UI / Functional Bug";
   });
 
   let consoleErrWarnCount = $derived(
@@ -929,7 +976,7 @@
       domPatchText:
         opts.includeDOMDiff && domDiff?.hasChanges ? domDiff.diffText : "",
       replaySummary: attachedReplaySummary,
-      appVersion: storeInfo?.appVersion ?? "0.1.1",
+      appVersion: storeInfo?.appVersion ?? "0.1.2",
     };
   }
 
@@ -1401,403 +1448,408 @@
         : ''} gap-4"
     >
       {#if workspaceMode !== "desktop"}
-      <!-- LEFT COLUMN: Mobile Devices (ADB) + Showcase + Local Tunnel -->
-      <section
-        class="bg-slate-900/80 border border-slate-800 rounded-xl p-4 flex flex-col gap-3"
-      >
-        <div class="flex items-center justify-between">
-          <h2
-            class="text-xs font-semibold tracking-wider uppercase text-slate-400"
-          >
-            Mobile Devices (ADB)
-          </h2>
-          <label
-            class="flex items-center gap-1.5 text-[11px] text-slate-400 cursor-pointer"
-          >
-            <input
-              type="checkbox"
-              bind:checked={showcaseAlwaysOnTop}
-              class="accent-sky-500"
-            />
-            <span>Showcase Always-on-Top</span>
-          </label>
-        </div>
-
-        {#if devices.length === 0}
-          <div
-            class="text-xs text-slate-400 p-4 border border-dashed border-slate-800 rounded-lg flex flex-col gap-2.5"
-          >
-            <div class="font-semibold text-slate-200">
-              No Android devices detected yet
-            </div>
-            <ol class="list-decimal list-inside space-y-1 text-slate-400">
-              <li>
-                Open <span class="text-slate-200">
-                  Settings &gt; About Phone
-                </span>
-                then tap <span class="text-slate-200">Build Number</span> 7x.
-              </li>
-              <li>
-                Go to <span class="text-slate-200">Developer Options</span>
-                and enable <span class="text-slate-200">USB Debugging</span>
-                (or use the
-                <span class="text-sky-400">Wireless QR</span> button above).
-              </li>
-              <li>
-                Connect the USB cable then tap <span class="text-slate-200">
-                  Allow
-                </span> on the permission popup on your phone screen.
-              </li>
-            </ol>
-            <div
-              class="flex items-center justify-between pt-2 border-t border-slate-800/80 text-[11px] text-slate-500"
+        <!-- LEFT COLUMN: Mobile Devices (ADB) + Showcase + Local Tunnel -->
+        <section
+          class="bg-slate-900/80 border border-slate-800 rounded-xl p-4 flex flex-col gap-3"
+        >
+          <div class="flex items-center justify-between">
+            <h2
+              class="text-xs font-semibold tracking-wider uppercase text-slate-400"
             >
-              <span> No phone? Desktop Browsers on the right still work. </span>
-              <button
-                onclick={handleRestartADB}
-                disabled={restartingADB}
-                class="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 cursor-pointer shrink-0"
-              >
-                {restartingADB ? "Restarting..." : "Restart ADB Server"}
-              </button>
-            </div>
+              Mobile Devices (ADB)
+            </h2>
+            <label
+              class="flex items-center gap-1.5 text-[11px] text-slate-400 cursor-pointer"
+            >
+              <input
+                type="checkbox"
+                bind:checked={showcaseAlwaysOnTop}
+                class="accent-sky-500"
+              />
+              <span>Showcase Always-on-Top</span>
+            </label>
           </div>
-        {:else}
-          {#each devices as dev (dev.serial)}
+
+          {#if devices.length === 0}
             <div
-              class="bg-slate-950/80 border border-slate-800 rounded-lg p-3 flex flex-col gap-3"
+              class="text-xs text-slate-400 p-4 border border-dashed border-slate-800 rounded-lg flex flex-col gap-2.5"
             >
-              <!-- Device Header + Showcase Toggle -->
+              <div class="font-semibold text-slate-200">
+                No Android devices detected yet
+              </div>
+              <ol class="list-decimal list-inside space-y-1 text-slate-400">
+                <li>
+                  Open <span class="text-slate-200">
+                    Settings &gt; About Phone
+                  </span>
+                  then tap <span class="text-slate-200">Build Number</span> 7x.
+                </li>
+                <li>
+                  Go to <span class="text-slate-200">Developer Options</span>
+                  and enable <span class="text-slate-200">USB Debugging</span>
+                  (or use the
+                  <span class="text-sky-400">Wireless QR</span> button above).
+                </li>
+                <li>
+                  Connect the USB cable then tap <span class="text-slate-200">
+                    Allow
+                  </span> on the permission popup on your phone screen.
+                </li>
+              </ol>
               <div
-                class="flex items-center justify-between gap-2 pb-2 border-b border-slate-800/80"
+                class="flex items-center justify-between pt-2 border-t border-slate-800/80 text-[11px] text-slate-500"
               >
-                <div>
-                  <div class="font-semibold text-sm text-slate-100">
-                    {dev.model || dev.serial}
-                    <span
-                      class="font-normal text-xs ml-1 {dev.state === 'device'
-                        ? 'text-emerald-400'
-                        : 'text-amber-400'}"
+                <span>
+                  No phone? Desktop Browsers on the right still work.
+                </span>
+                <button
+                  onclick={handleRestartADB}
+                  disabled={restartingADB}
+                  class="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 cursor-pointer shrink-0"
+                >
+                  {restartingADB ? "Restarting..." : "Restart ADB Server"}
+                </button>
+              </div>
+            </div>
+          {:else}
+            {#each devices as dev (dev.serial)}
+              <div
+                class="bg-slate-950/80 border border-slate-800 rounded-lg p-3 flex flex-col gap-3"
+              >
+                <!-- Device Header + Showcase Toggle -->
+                <div
+                  class="flex items-center justify-between gap-2 pb-2 border-b border-slate-800/80"
+                >
+                  <div>
+                    <div class="font-semibold text-sm text-slate-100">
+                      {dev.model || dev.serial}
+                      <span
+                        class="font-normal text-xs ml-1 {dev.state === 'device'
+                          ? 'text-emerald-400'
+                          : 'text-amber-400'}"
+                      >
+                        ({dev.state})
+                      </span>
+                    </div>
+                    <div class="text-[11px] text-slate-500">
+                      {dev.androidVersion
+                        ? `Android ${dev.androidVersion} • `
+                        : ""}{dev.serial}
+                    </div>
+                  </div>
+
+                  {#if dev.state === "device"}
+                    <button
+                      onclick={() => toggleShowcase(dev)}
+                      class="px-3 py-1.5 rounded-lg text-xs font-medium border transition cursor-pointer {showcaseActive[
+                        dev.serial
+                      ]
+                        ? 'bg-amber-500/20 text-amber-300 border-amber-500/50 hover:bg-amber-500/30'
+                        : 'bg-slate-900 hover:bg-slate-800 text-sky-300 border-slate-700'}"
                     >
-                      ({dev.state})
-                    </span>
-                  </div>
-                  <div class="text-[11px] text-slate-500">
-                    {dev.androidVersion
-                      ? `Android ${dev.androidVersion} • `
-                      : ""}{dev.serial}
-                  </div>
+                      {showcaseActive[dev.serial]
+                        ? "Stop Mirror"
+                        : "Phone Mirroring"}
+                    </button>
+                  {/if}
                 </div>
 
-                {#if dev.state === "device"}
-                  <button
-                    onclick={() => toggleShowcase(dev)}
-                    class="px-3 py-1.5 rounded-lg text-xs font-medium border transition cursor-pointer {showcaseActive[
-                      dev.serial
-                    ]
-                      ? 'bg-amber-500/20 text-amber-300 border-amber-500/50 hover:bg-amber-500/30'
-                      : 'bg-slate-900 hover:bg-slate-800 text-sky-300 border-slate-700'}"
+                <!-- Warning Banner If Status is Unauthorized / Offline -->
+                {#if dev.state === "unauthorized"}
+                  <div
+                    class="bg-amber-950/40 border border-amber-700/60 rounded-lg p-3 flex flex-col gap-2 text-xs"
                   >
-                    {showcaseActive[dev.serial]
-                      ? "Stop Mirror"
-                      : "Phone Mirroring"}
-                  </button>
-                {/if}
-              </div>
-
-              <!-- Warning Banner If Status is Unauthorized / Offline -->
-              {#if dev.state === "unauthorized"}
-                <div
-                  class="bg-amber-950/40 border border-amber-700/60 rounded-lg p-3 flex flex-col gap-2 text-xs"
-                >
-                  <div class="font-semibold text-amber-300">
-                    USB Debugging Permission Not Granted (Unauthorized)
+                    <div class="font-semibold text-amber-300">
+                      USB Debugging Permission Not Granted (Unauthorized)
+                    </div>
+                    <p class="text-amber-200/80 leading-relaxed">
+                      Unlock your phone screen and tap <strong> Allow </strong>
+                      on the <em>Allow USB debugging</em> dialog. If the dialog does
+                      not appear on your phone, click the button below to restart
+                      the ADB daemon.
+                    </p>
+                    <div class="flex items-center gap-2 pt-1">
+                      <button
+                        onclick={handleRestartADB}
+                        disabled={restartingADB}
+                        class="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 font-semibold transition cursor-pointer"
+                      >
+                        {restartingADB
+                          ? "Restarting ADB..."
+                          : "Restart ADB & Re-request Popup"}
+                      </button>
+                      <button
+                        onclick={() => refreshAll(false)}
+                        disabled={loadingDevices}
+                        class="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-slate-200 border border-slate-700 transition cursor-pointer"
+                      >
+                        Recheck Status
+                      </button>
+                    </div>
                   </div>
-                  <p class="text-amber-200/80 leading-relaxed">
-                    Unlock your phone screen and tap <strong> Allow </strong>
-                    on the <em>Allow USB debugging</em> dialog. If the dialog does
-                    not appear on your phone, click the button below to restart the
-                    ADB daemon.
-                  </p>
-                  <div class="flex items-center gap-2 pt-1">
+                {:else if dev.state !== "device"}
+                  <div
+                    class="bg-slate-900/90 border border-slate-800 rounded-lg p-2.5 flex items-center justify-between gap-2 text-xs text-slate-400"
+                  >
+                    <span>
+                      Device status: <strong class="text-slate-200">
+                        {dev.state}
+                      </strong>. Try reconnecting the USB cable or restarting
+                      ADB.
+                    </span>
                     <button
                       onclick={handleRestartADB}
                       disabled={restartingADB}
-                      class="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 font-semibold transition cursor-pointer"
+                      class="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 cursor-pointer shrink-0"
                     >
-                      {restartingADB
-                        ? "Restarting ADB..."
-                        : "Restart ADB & Re-request Popup"}
-                    </button>
-                    <button
-                      onclick={() => refreshAll(false)}
-                      disabled={loadingDevices}
-                      class="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-slate-200 border border-slate-700 transition cursor-pointer"
-                    >
-                      Recheck Status
+                      Restart ADB
                     </button>
                   </div>
-                </div>
-              {:else if dev.state !== "device"}
-                <div
-                  class="bg-slate-900/90 border border-slate-800 rounded-lg p-2.5 flex items-center justify-between gap-2 text-xs text-slate-400"
-                >
-                  <span>
-                    Device status: <strong class="text-slate-200">
-                      {dev.state}
-                    </strong>. Try reconnecting the USB cable or restarting ADB.
-                  </span>
-                  <button
-                    onclick={handleRestartADB}
-                    disabled={restartingADB}
-                    class="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 cursor-pointer shrink-0"
+                {/if}
+
+                <!-- Local Port & .test Domain Forwarder -->
+                {#if dev.state === "device"}
+                  <div
+                    class="bg-slate-900/70 border border-slate-800/90 rounded-lg p-2.5 flex flex-col gap-2"
                   >
-                    Restart ADB
-                  </button>
-                </div>
-              {/if}
-
-              <!-- Local Port & .test Domain Forwarder -->
-              {#if dev.state === "device"}
-                <div
-                  class="bg-slate-900/70 border border-slate-800/90 rounded-lg p-2.5 flex flex-col gap-2"
-                >
-                  <div class="flex items-center justify-between">
-                    <span
-                      class="text-[11px] font-semibold uppercase tracking-wide text-slate-400"
-                    >
-                      Open Local Web on Phone
-                    </span>
-                    <div
-                      class="flex items-center gap-1.5 text-[11px] text-slate-400"
-                    >
-                      <span>Open on phone:</span>
-                      <DropdownSelect
-                        value={mobileOpenTarget}
-                        options={openTargetOptions}
-                        onchange={(val: string) => {
-                          mobileOpenTarget = val as
-                            | "chrome"
-                            | "firefox"
-                            | "default"
-                            | "none";
-                        }}
-                        ariaLabel="Select mobile browser target"
-                      />
-                    </div>
-                  </div>
-
-                  <!-- Detected Dev Ports -->
-                  <div class="flex flex-wrap items-center gap-1.5">
-                    {#each detectedPorts as p (p)}
-                      <button
-                        onclick={() => handleForwardPort(dev.serial, p)}
-                        disabled={forwardingBusy}
-                        class="px-2 py-0.5 rounded text-[11px] font-mono bg-sky-500/15 hover:bg-sky-500 text-sky-300 hover:text-slate-950 border border-sky-500/30 transition cursor-pointer"
+                    <div class="flex items-center justify-between">
+                      <span
+                        class="text-[11px] font-semibold uppercase tracking-wide text-slate-400"
                       >
-                        :{p} ↗
-                      </button>
-                    {/each}
-
-                    <div class="flex items-center gap-1 ml-auto">
-                      <input
-                        type="number"
-                        bind:value={customPortInput}
-                        placeholder="8000"
-                        class="w-16 bg-slate-950 border border-slate-700 rounded px-2 py-0.5 text-xs font-mono text-slate-200 focus:outline-none focus:border-sky-500"
-                      />
-                      <button
-                        onclick={() =>
-                          handleForwardPort(
-                            dev.serial,
-                            Number(customPortInput),
-                          )}
-                        disabled={forwardingBusy}
-                        class="px-2 py-0.5 rounded text-[11px] bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 cursor-pointer"
+                        Open Local Web on Phone
+                      </span>
+                      <div
+                        class="flex items-center gap-1.5 text-[11px] text-slate-400"
                       >
-                        Forward Port
-                      </button>
+                        <span>Open on phone:</span>
+                        <DropdownSelect
+                          value={mobileOpenTarget}
+                          options={openTargetOptions}
+                          onchange={(val: string) => {
+                            mobileOpenTarget = val as
+                              | "chrome"
+                              | "firefox"
+                              | "default"
+                              | "none";
+                          }}
+                          ariaLabel="Select mobile browser target"
+                        />
+                      </div>
                     </div>
-                  </div>
 
-                  <!-- Virtual Host Domain Bridge (.test / Herd / Valet) -->
-                  <div class="flex items-center gap-1.5">
-                    <input
-                      type="text"
-                      bind:value={domainInput}
-                      placeholder="https://customerportal.test"
-                      class="flex-1 bg-slate-950 border border-slate-700 rounded px-2.5 py-1 text-xs font-mono text-slate-200 focus:outline-none focus:border-sky-500"
-                    />
-                    <button
-                      onclick={() => handleForwardDomain(dev.serial)}
-                      disabled={forwardingBusy}
-                      class="px-2.5 py-1 rounded text-xs font-medium bg-indigo-500/20 hover:bg-indigo-500 text-indigo-300 hover:text-white border border-indigo-500/40 transition cursor-pointer shrink-0"
-                    >
-                      Bridge Domain
-                    </button>
-                  </div>
-
-                  <!-- Active Tunnels List -->
-                  {#if activeTunnels.filter((t) => t.serial === dev.serial).length > 0}
-                    <div
-                      class="flex flex-wrap gap-1.5 pt-1 border-t border-slate-800/80"
-                    >
-                      {#each activeTunnels.filter((t) => t.serial === dev.serial) as tun (tun.id)}
-                        <span
-                          class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-emerald-950/60 border border-emerald-800/70 text-[11px] text-emerald-300 font-mono"
+                    <!-- Detected Dev Ports -->
+                    <div class="flex flex-wrap items-center gap-1.5">
+                      {#each detectedPorts as p (p)}
+                        <button
+                          onclick={() => handleForwardPort(dev.serial, p)}
+                          disabled={forwardingBusy}
+                          class="px-2 py-0.5 rounded text-[11px] font-mono bg-sky-500/15 hover:bg-sky-500 text-sky-300 hover:text-slate-950 border border-sky-500/30 transition cursor-pointer"
                         >
-                          {tun.targetUrl} → :{tun.localPort}
-                          <button
-                            onclick={() => handleStopTunnel(tun.id)}
-                            class="text-emerald-400 hover:text-rose-300 cursor-pointer"
-                            title="Stop tunnel"
-                          >
-                            ✕
-                          </button>
-                        </span>
+                          :{p} ↗
+                        </button>
                       {/each}
-                    </div>
-                  {/if}
-                </div>
-              {/if}
 
-              <!-- Open Browser Tabs List -->
-              {#if !dev.tabs || dev.tabs.length === 0}
-                <p class="text-xs text-slate-500 text-center py-2">
-                  Open a tab in Chrome / Firefox on your phone then click
-                  Refresh.
-                </p>
-              {:else}
-                <div
-                  class="flex flex-col gap-1.5 max-h-56 overflow-y-auto pr-1"
-                >
-                  {#each dev.tabs as tab (tab.id)}
-                    {@const isConnected = connectedTabId === tab.id}
-                    {@const isConnecting = connectingId === tab.id}
-                    {@const canConnect =
-                      isWebTab(tab.url) || tab.engine === "gecko"}
-                    <div
-                      class="flex items-center justify-between gap-2 px-3 py-1.5 rounded-md border text-xs transition {isConnected
-                        ? 'bg-emerald-950/35 border-emerald-700/70'
-                        : 'bg-slate-900/90 border-slate-800 hover:border-slate-700'}"
-                    >
-                      <div class="min-w-0 flex-1">
-                        <div class="truncate font-medium text-slate-200">
-                          {tab.title || "Untitled Tab"}
-                        </div>
-                        <div class="truncate text-[11px] text-slate-500">
-                          {tab.url}
-                        </div>
+                      <div class="flex items-center gap-1 ml-auto">
+                        <input
+                          type="number"
+                          bind:value={customPortInput}
+                          placeholder="8000"
+                          class="w-16 bg-slate-950 border border-slate-700 rounded px-2 py-0.5 text-xs font-mono text-slate-200 focus:outline-none focus:border-sky-500"
+                        />
+                        <button
+                          onclick={() =>
+                            handleForwardPort(
+                              dev.serial,
+                              Number(customPortInput),
+                            )}
+                          disabled={forwardingBusy}
+                          class="px-2 py-0.5 rounded text-[11px] bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 cursor-pointer"
+                        >
+                          Forward Port
+                        </button>
                       </div>
+                    </div>
 
-                      <div class="flex items-center gap-2 shrink-0">
-                        <span class="text-[11px] text-sky-400 hidden sm:inline">
-                          {tab.browser}
-                        </span>
-                        {#if isConnected}
+                    <!-- Virtual Host Domain Bridge (.test / Herd / Valet) -->
+                    <div class="flex items-center gap-1.5">
+                      <input
+                        type="text"
+                        bind:value={domainInput}
+                        placeholder="https://customerportal.test"
+                        class="flex-1 bg-slate-950 border border-slate-700 rounded px-2.5 py-1 text-xs font-mono text-slate-200 focus:outline-none focus:border-sky-500"
+                      />
+                      <button
+                        onclick={() => handleForwardDomain(dev.serial)}
+                        disabled={forwardingBusy}
+                        class="px-2.5 py-1 rounded text-xs font-medium bg-indigo-500/20 hover:bg-indigo-500 text-indigo-300 hover:text-white border border-indigo-500/40 transition cursor-pointer shrink-0"
+                      >
+                        Bridge Domain
+                      </button>
+                    </div>
+
+                    <!-- Active Tunnels List -->
+                    {#if activeTunnels.filter((t) => t.serial === dev.serial).length > 0}
+                      <div
+                        class="flex flex-wrap gap-1.5 pt-1 border-t border-slate-800/80"
+                      >
+                        {#each activeTunnels.filter((t) => t.serial === dev.serial) as tun (tun.id)}
                           <span
-                            class="px-2 py-0.5 rounded bg-emerald-600/20 text-emerald-300 border border-emerald-600/40 font-medium"
+                            class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-emerald-950/60 border border-emerald-800/70 text-[11px] text-emerald-300 font-mono"
                           >
-                            Active
+                            {tun.targetUrl} → :{tun.localPort}
+                            <button
+                              onclick={() => handleStopTunnel(tun.id)}
+                              class="text-emerald-400 hover:text-rose-300 cursor-pointer"
+                              title="Stop tunnel"
+                            >
+                              ✕
+                            </button>
                           </span>
-                        {:else}
-                          <button
-                            onclick={() =>
-                              handleConnectMobileTab(dev.serial, tab)}
-                            disabled={Boolean(connectingId) || !canConnect}
-                            class="px-2.5 py-0.5 rounded font-medium transition cursor-pointer {canConnect &&
-                            !connectingId
-                              ? 'bg-sky-500/20 hover:bg-sky-500 text-sky-300 hover:text-slate-950 border border-sky-500/40'
-                              : 'bg-slate-800/50 text-slate-600 border border-slate-800 cursor-not-allowed'}"
-                          >
-                            {isConnecting ? "..." : "Connect"}
-                          </button>
-                        {/if}
+                        {/each}
                       </div>
-                    </div>
-                  {/each}
-                </div>
-              {/if}
-            </div>
-          {/each}
-        {/if}
-      </section>
+                    {/if}
+                  </div>
+                {/if}
+
+                <!-- Open Browser Tabs List -->
+                {#if !dev.tabs || dev.tabs.length === 0}
+                  <p class="text-xs text-slate-500 text-center py-2">
+                    Open a tab in Chrome / Firefox on your phone then click
+                    Refresh.
+                  </p>
+                {:else}
+                  <div
+                    class="flex flex-col gap-1.5 max-h-56 overflow-y-auto pr-1"
+                  >
+                    {#each dev.tabs as tab (tab.id)}
+                      {@const isConnected = connectedTabId === tab.id}
+                      {@const isConnecting = connectingId === tab.id}
+                      {@const canConnect =
+                        isWebTab(tab.url) || tab.engine === "gecko"}
+                      <div
+                        class="flex items-center justify-between gap-2 px-3 py-1.5 rounded-md border text-xs transition {isConnected
+                          ? 'bg-emerald-950/35 border-emerald-700/70'
+                          : 'bg-slate-900/90 border-slate-800 hover:border-slate-700'}"
+                      >
+                        <div class="min-w-0 flex-1">
+                          <div class="truncate font-medium text-slate-200">
+                            {tab.title || "Untitled Tab"}
+                          </div>
+                          <div class="truncate text-[11px] text-slate-500">
+                            {tab.url}
+                          </div>
+                        </div>
+
+                        <div class="flex items-center gap-2 shrink-0">
+                          <span
+                            class="text-[11px] text-sky-400 hidden sm:inline"
+                          >
+                            {tab.browser}
+                          </span>
+                          {#if isConnected}
+                            <span
+                              class="px-2 py-0.5 rounded bg-emerald-600/20 text-emerald-300 border border-emerald-600/40 font-medium"
+                            >
+                              Active
+                            </span>
+                          {:else}
+                            <button
+                              onclick={() =>
+                                handleConnectMobileTab(dev.serial, tab)}
+                              disabled={Boolean(connectingId) || !canConnect}
+                              class="px-2.5 py-0.5 rounded font-medium transition cursor-pointer {canConnect &&
+                              !connectingId
+                                ? 'bg-sky-500/20 hover:bg-sky-500 text-sky-300 hover:text-slate-950 border border-sky-500/40'
+                                : 'bg-slate-800/50 text-slate-600 border border-slate-800 cursor-not-allowed'}"
+                            >
+                              {isConnecting ? "..." : "Connect"}
+                            </button>
+                          {/if}
+                        </div>
+                      </div>
+                    {/each}
+                  </div>
+                {/if}
+              </div>
+            {/each}
+          {/if}
+        </section>
       {/if}
 
       {#if workspaceMode !== "mobile"}
-      <!-- RIGHT COLUMN: Desktop Browsers (Isolated Launcher) -->
-      <section
-        class="bg-slate-900/80 border border-slate-800 rounded-xl p-4 flex flex-col gap-3"
-      >
-        <div class="flex flex-wrap items-center justify-between gap-2">
-          <h2
-            class="text-xs font-semibold tracking-wider uppercase text-slate-400"
-          >
-            Desktop Browsers (Isolated Profile)
-          </h2>
-
-          <div class="flex items-center gap-1.5 text-[11px] text-slate-400">
-            <span>Viewport:</span>
-            <DropdownSelect
-              value={desktopViewportPreset}
-              options={desktopViewportPresets}
-              onchange={(val) => void handleViewportPresetChange(val)}
-              sizeClass="text-[11px]"
-              minWidthClass="min-w-[140px]"
-              menuWidthClass="w-48"
-              buttonClass="bg-slate-950 hover:bg-slate-900 text-slate-200 border-slate-700"
-              ariaLabel="Desktop viewport emulation preset"
-            />
-          </div>
-        </div>
-
-        <div class="flex items-center gap-2">
-          <input
-            type="text"
-            bind:value={desktopStartURL}
-            placeholder="http://localhost:8000"
-            class="flex-1 bg-slate-950 border border-slate-700 rounded-lg px-3 py-1.5 text-xs font-mono text-slate-200 focus:outline-none focus:border-sky-500"
-          />
-          <span class="text-[11px] text-slate-500 shrink-0">Target URL</span>
-        </div>
-
-        <div class="flex flex-col gap-2">
-          {#each browsers as br (br.id)}
-            {@const isLaunching = launchingBrowserId === br.id}
-            <div
-              class="flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-lg bg-slate-950/80 border border-slate-800 text-xs"
+        <!-- RIGHT COLUMN: Desktop Browsers (Isolated Launcher) -->
+        <section
+          class="bg-slate-900/80 border border-slate-800 rounded-xl p-4 flex flex-col gap-3"
+        >
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <h2
+              class="text-xs font-semibold tracking-wider uppercase text-slate-400"
             >
-              <div class="min-w-0">
-                <div class="flex items-center gap-2">
-                  <span class="font-semibold text-sm text-slate-200">
-                    {br.name}
-                  </span>
-                  {#if br.isBeta}
-                    <span
-                      class="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/40"
-                    >
-                      Beta
-                    </span>
-                  {/if}
-                </div>
-                <div
-                  class="text-[11px] text-slate-500 font-mono truncate mt-0.5"
-                >
-                  {br.path}
-                </div>
-              </div>
+              Desktop Browsers (Isolated Profile)
+            </h2>
 
-              <button
-                onclick={() => handleLaunchDesktop(br)}
-                disabled={isLaunching}
-                class="px-3 py-1.5 rounded-lg font-medium bg-sky-500/20 hover:bg-sky-500 text-sky-300 hover:text-slate-950 border border-sky-500/40 transition cursor-pointer shrink-0"
-              >
-                {isLaunching ? "Launching..." : "Launch & Inspect"}
-              </button>
+            <div class="flex items-center gap-1.5 text-[11px] text-slate-400">
+              <span>Viewport:</span>
+              <DropdownSelect
+                value={desktopViewportPreset}
+                options={desktopViewportPresets}
+                onchange={(val) => void handleViewportPresetChange(val)}
+                sizeClass="text-[11px]"
+                minWidthClass="min-w-[140px]"
+                menuWidthClass="w-48"
+                buttonClass="bg-slate-950 hover:bg-slate-900 text-slate-200 border-slate-700"
+                ariaLabel="Desktop viewport emulation preset"
+              />
             </div>
-          {/each}
-        </div>
-      </section>
+          </div>
+
+          <div class="flex items-center gap-2">
+            <input
+              type="text"
+              bind:value={desktopStartURL}
+              placeholder="http://localhost:8000"
+              class="flex-1 bg-slate-950 border border-slate-700 rounded-lg px-3 py-1.5 text-xs font-mono text-slate-200 focus:outline-none focus:border-sky-500"
+            />
+            <span class="text-[11px] text-slate-500 shrink-0">Target URL</span>
+          </div>
+
+          <div class="flex flex-col gap-2">
+            {#each browsers as br (br.id)}
+              {@const isLaunching = launchingBrowserId === br.id}
+              <div
+                class="flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-lg bg-slate-950/80 border border-slate-800 text-xs"
+              >
+                <div class="min-w-0">
+                  <div class="flex items-center gap-2">
+                    <span class="font-semibold text-sm text-slate-200">
+                      {br.name}
+                    </span>
+                    {#if br.isBeta}
+                      <span
+                        class="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/40"
+                      >
+                        Beta
+                      </span>
+                    {/if}
+                  </div>
+                  <div
+                    class="text-[11px] text-slate-500 font-mono truncate mt-0.5"
+                  >
+                    {br.path}
+                  </div>
+                </div>
+
+                <button
+                  onclick={() => handleLaunchDesktop(br)}
+                  disabled={isLaunching}
+                  class="px-3 py-1.5 rounded-lg font-medium bg-sky-500/20 hover:bg-sky-500 text-sky-300 hover:text-slate-950 border border-sky-500/40 transition cursor-pointer shrink-0"
+                >
+                  {isLaunching ? "Launching..." : "Launch & Inspect"}
+                </button>
+              </div>
+            {/each}
+          </div>
+        </section>
       {/if}
     </div>
 

@@ -38,7 +38,7 @@ func TestBuildBugReportMarkdownAndZip(t *testing.T) {
 		ConsoleLogsJSON:  `[{"id":"c1","level":"error","message":"Uncaught TypeError: redirect_url undefined","source":"checkout.js","line":142,"timestamp":1700000000100}]`,
 		DOMPatchText:     "--- Original <button>\n+++ Modified <button>\n@@ <button> @@\n- attr class=\"opacity-50\"\n+ attr class=\"bg-emerald-600\"",
 		ReplaySummary:    "- Replayed `POST https://shop.example.test/api/pay` -> `200 OK` (`118 ms`)",
-		AppVersion:       "0.1.1",
+		AppVersion:       "2",
 	}
 
 	md := BuildBugReportMarkdown(bundle)
