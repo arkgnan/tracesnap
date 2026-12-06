@@ -111,8 +111,12 @@
         const ctx = canvasEl.getContext("2d");
         if (!ctx) return;
 
-        canvasEl.width = imgObj.naturalWidth;
-        canvasEl.height = imgObj.naturalHeight;
+        if (canvasEl.width !== imgObj.naturalWidth) {
+            canvasEl.width = imgObj.naturalWidth;
+        }
+        if (canvasEl.height !== imgObj.naturalHeight) {
+            canvasEl.height = imgObj.naturalHeight;
+        }
         ctx.clearRect(0, 0, canvasEl.width, canvasEl.height);
         ctx.drawImage(imgObj, 0, 0);
 
@@ -338,6 +342,13 @@
     }
 
     function handlePointerDown(e: PointerEvent) {
+        if (e.button !== 0 && e.button !== 1) return;
+        try {
+            canvasEl?.setPointerCapture?.(e.pointerId);
+        } catch {
+            // Ignore pointer capture error on synthetic events
+        }
+
         // Ctrl + Drag or Middle Mouse Click -> Pan canvas
         if (e.button === 1 || e.ctrlKey || ctrlPressed) {
             isPanning = true;
@@ -448,9 +459,21 @@
         }
         if (!drawing || !currentShape) return;
         drawing = false;
-        shapes = [...shapes, currentShape];
-        redoStack = [];
+        const shapeToCommit = currentShape;
         currentShape = null;
+        const isTiny =
+            shapeToCommit.tool !== "pen" &&
+            shapeToCommit.tool !== "highlighter" &&
+            Math.hypot(
+                shapeToCommit.x2 - shapeToCommit.x1,
+                shapeToCommit.y2 - shapeToCommit.y1,
+            ) < 3;
+        if (isTiny) {
+            redraw();
+            return;
+        }
+        shapes = [...shapes, shapeToCommit];
+        redoStack = [];
         redraw();
         emitFlattened();
     }
@@ -608,9 +631,26 @@
         }
     }
 
-    onMount(() => {
-        window.addEventListener("keydown", handleKeyDown, true);
-        window.addEventListener("keyup", handleKeyUp, true);
+    function handleWindowBlur() {
+        ctrlPressed = false;
+        isPanning = false;
+        draggingShape = false;
+        drawing = false;
+        currentShape = null;
+    }
+
+    $effect(() => {
+        const b64 = imageBase64;
+        if (!b64) return;
+        shapes = [];
+        redoStack = [];
+        currentShape = null;
+        selectedShapeId = null;
+        pendingTextPos = null;
+        pendingTextInput = "";
+        zoom = 1;
+        panX = 0;
+        panY = 0;
 
         imgObj.onload = () => {
             offscreenCanvas = document.createElement("canvas");
@@ -619,11 +659,18 @@
             offscreenCanvas.getContext("2d")?.drawImage(imgObj, 0, 0);
             redraw();
         };
-        imgObj.src = `data:image/png;base64,${imageBase64}`;
+        imgObj.src = `data:image/png;base64,${b64}`;
+    });
+
+    onMount(() => {
+        window.addEventListener("keydown", handleKeyDown, true);
+        window.addEventListener("keyup", handleKeyUp, true);
+        window.addEventListener("blur", handleWindowBlur);
 
         return () => {
             window.removeEventListener("keydown", handleKeyDown, true);
             window.removeEventListener("keyup", handleKeyUp, true);
+            window.removeEventListener("blur", handleWindowBlur);
         };
     });
 </script>
@@ -845,6 +892,7 @@
                 onpointerdown={handlePointerDown}
                 onpointermove={handlePointerMove}
                 onpointerup={handlePointerUp}
+                onpointercancel={handlePointerUp}
                 class="max-h-[48vh] w-auto object-contain touch-none {activeTool ===
                     'select' || ctrlPressed
                     ? isPanning || draggingShape

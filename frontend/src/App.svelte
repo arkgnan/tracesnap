@@ -3,6 +3,7 @@
   import {
     RestartADBServer,
     GetSystemStatus,
+    EnsureSystemBinaries,
     GetMobileDevices,
     GetDesktopBrowsers,
     ScanLocalDevPorts,
@@ -52,6 +53,7 @@
   import type { adb, desktop, protocol, sysbin } from "../wailsjs/go/models";
   import type {
     ConsoleEntry,
+    DownloadProgress,
     NetworkError,
     ViewportMetrics,
   } from "./lib/types";
@@ -96,9 +98,33 @@
   let connectedLabel = $state<string>("");
   let connectedURL = $state<string>("");
   let connectedTabId = $state<string>("");
+  let connectedSessionKind = $state<"mobile" | "desktop" | "">("");
+  let connectedMobileSerial = $state<string>("");
   let connectingId = $state<string>("");
   let metadata = $state<ViewportMetrics | null>(null);
   let networkProfile = $state<string>("online");
+
+  // Tombol Rec Mobile hanya muncul saat sesi mobile sudah dibuka melalui:
+  // 1) Forward Port, 2) Bridge Domain, atau 3) Connect ke Mobile Tab
+  let activeMobileRecordSerial = $derived.by(() => {
+    const onlineDevs = devices.filter((d) => d.state === "device");
+    if (onlineDevs.length === 0) return "";
+
+    if (connectedSessionKind === "mobile" && connectedMobileSerial) {
+      const exact = onlineDevs.find((d) => d.serial === connectedMobileSerial);
+      return exact ? exact.serial : onlineDevs[0].serial;
+    }
+
+    if (activeTunnels.length > 0) {
+      for (const tun of activeTunnels) {
+        const matched = onlineDevs.find((d) => d.serial === tun.serial);
+        if (matched) return matched.serial;
+      }
+      return onlineDevs[0].serial;
+    }
+
+    return "";
+  });
 
   // Showcase Mode (scrcpy) per serial
   let showcaseActive = $state<Record<string, boolean>>({});
@@ -155,6 +181,9 @@
   let domDiff = $state<protocol.DOMPatch | null>(null);
 
   let restartingADB = $state<boolean>(false);
+  let bootstrappingBins = $state<boolean>(false);
+  let bootstrapMessage = $state<string>("");
+  let bootstrapError = $state<string>("");
 
   // Screen Recording (Smooth 15 FPS HTTP MJPEG Stream Preview)
   const recordingPresets = [
@@ -317,6 +346,33 @@
     }
   }
 
+  async function runBinaryBootstrap() {
+    if (bootstrappingBins) return;
+    bootstrappingBins = true;
+    bootstrapError = "";
+    bootstrapMessage =
+      "Downloading missing runtime tools (adb / scrcpy / ffmpeg)...";
+    try {
+      const updatedEnv = await EnsureSystemBinaries();
+      sysStatus = updatedEnv;
+      const [devs, enc] = await Promise.all([
+        GetMobileDevices().catch(() => []),
+        GetActiveEncoder().catch(() => null),
+      ]);
+      devices = devs ?? [];
+      if (enc?.label) {
+        activeEncoderLabel = enc.label;
+      }
+      bootstrapMessage = "";
+      statusMessage = "Runtime tools (ADB, scrcpy, FFmpeg) are ready.";
+    } catch (err: any) {
+      bootstrapMessage = "";
+      bootstrapError = `Auto-download incomplete: ${err}`;
+    } finally {
+      bootstrappingBins = false;
+    }
+  }
+
   async function refreshAll(isInitial = false) {
     loadingDevices = true;
     errorMessage = "";
@@ -324,10 +380,10 @@
       const [sys, devs, brs, ports, tunnels, enc, cfg, info] =
         await Promise.all([
           GetSystemStatus(),
-          GetMobileDevices(),
+          GetMobileDevices().catch(() => []),
           GetDesktopBrowsers(),
-          ScanLocalDevPorts(),
-          GetActiveTunnels(),
+          ScanLocalDevPorts().catch(() => []),
+          GetActiveTunnels().catch(() => []),
           GetActiveEncoder().catch(() => null),
           GetAppConfig(),
           GetConfigStoreInfo(),
@@ -346,6 +402,13 @@
         if (info?.showWhatsNew) {
           hasUnreadWhatsNew = true;
           showWhatsNew = true;
+        }
+        if (
+          !sys?.adb?.available ||
+          !sys?.scrcpy?.available ||
+          !sys?.ffmpeg?.available
+        ) {
+          void runBinaryBootstrap();
         }
       }
 
@@ -376,13 +439,22 @@
   }
 
   async function handleConnectMobileTab(serial: string, tab: adb.BrowserTab) {
+    if (connectingId) return;
     connectingId = tab.id;
     errorMessage = "";
     statusMessage = "";
+    // Bersihkan status tab sebelumnya segera saat berpindah tab agar tidak tertinggal Active ganda
+    connectedTabId = "";
+    connectedSessionKind = "";
+    connectedMobileSerial = "";
+    connectedLabel = "";
+    connectedURL = "";
+    resetTelemetry();
     try {
       await ConnectMobileTab(serial, tab);
-      resetTelemetry();
       connectedTabId = tab.id;
+      connectedSessionKind = "mobile";
+      connectedMobileSerial = serial;
       connectedLabel = `${tab.title || "Untitled"} (${tab.browser})`;
       connectedURL = tab.url;
       statusMessage = `Connected to mobile tab: ${tab.title || tab.url}`;
@@ -394,13 +466,21 @@
   }
 
   async function handleLaunchDesktop(br: desktop.BrowserInfo) {
+    if (launchingBrowserId) return;
     launchingBrowserId = br.id;
     errorMessage = "";
     statusMessage = "";
+    connectedTabId = "";
+    connectedSessionKind = "";
+    connectedMobileSerial = "";
+    connectedLabel = "";
+    connectedURL = "";
+    resetTelemetry();
     try {
       const target = await LaunchDesktopSession(br, desktopStartURL);
-      resetTelemetry();
       connectedTabId = target.id;
+      connectedSessionKind = "desktop";
+      connectedMobileSerial = "";
       connectedLabel = `${br.name} (Isolated)`;
       connectedURL = target.url;
       statusMessage = `${br.name} launched in an isolated profile.`;
@@ -416,6 +496,8 @@
       await DisconnectSession();
     } finally {
       connectedTabId = "";
+      connectedSessionKind = "";
+      connectedMobileSerial = "";
       connectedLabel = "";
       connectedURL = "";
       resetTelemetry();
@@ -446,16 +528,116 @@
     }
   }
 
+  function collectTabIds(devs: adb.MobileDevice[]): Set<string> {
+    const ids = new Set<string>();
+    for (const d of devs) {
+      for (const t of d.tabs ?? []) {
+        if (t.id) ids.add(t.id);
+      }
+    }
+    return ids;
+  }
+
+  function matchesTunnelPort(rawUrl: string, port: number): boolean {
+    if (!rawUrl || port <= 0) return false;
+    try {
+      const u = new URL(rawUrl);
+      const effectivePort = u.port
+        ? Number(u.port)
+        : u.protocol === "https:"
+          ? 443
+          : 80;
+      return (
+        (u.hostname === "localhost" || u.hostname === "127.0.0.1") &&
+        effectivePort === port
+      );
+    } catch {
+      const prefix = `http://localhost:${port}`;
+      return (
+        rawUrl === prefix ||
+        rawUrl.startsWith(prefix + "/") ||
+        rawUrl.startsWith(prefix + "?") ||
+        rawUrl.startsWith(prefix + "#")
+      );
+    }
+  }
+
+  async function autoConnectTunnelTab(
+    info: adb.TunnelInfo,
+    openTarget: "chrome" | "firefox" | "default" | "none",
+    prevTabIds: Set<string>,
+  ) {
+    if (openTarget === "none") return;
+
+    // Lepas sesi Active lama segera karena browser di HP sudah berpindah ke tab tunnel baru
+    if (connectedTabId) {
+      void DisconnectSession().catch(() => {});
+      connectedTabId = "";
+      connectedSessionKind = "";
+      connectedMobileSerial = "";
+      connectedLabel = "";
+      connectedURL = "";
+      resetTelemetry();
+    }
+
+    const delays = [650, 750, 900];
+    for (const waitMs of delays) {
+      await new Promise((resolve) => setTimeout(resolve, waitMs));
+      const devs = (await GetMobileDevices().catch(() => [])) ?? [];
+      devices = devs;
+
+      const targetDev =
+        devs.find((d) => d.serial === info.serial) ??
+        devs.find((d) => d.state === "device");
+      if (!targetDev?.tabs?.length) continue;
+
+      let matchedTab: adb.BrowserTab | undefined;
+      if (openTarget === "firefox") {
+        matchedTab = targetDev.tabs.find((t) => t.engine === "gecko");
+      } else {
+        matchedTab =
+          targetDev.tabs.find(
+            (t) =>
+              !prevTabIds.has(t.id) && matchesTunnelPort(t.url, info.localPort),
+          ) ??
+          targetDev.tabs.find((t) => matchesTunnelPort(t.url, info.localPort));
+      }
+
+      if (matchedTab) {
+        await handleConnectMobileTab(targetDev.serial, matchedTab);
+        const connectedId = matchedTab.id;
+        // Perbarui judul tab setelah halaman selesai memuat <title>
+        setTimeout(async () => {
+          const refreshed = (await GetMobileDevices().catch(() => [])) ?? [];
+          devices = refreshed;
+          if (connectedTabId === connectedId) {
+            for (const d of refreshed) {
+              const updated = d.tabs?.find((t) => t.id === connectedId);
+              if (updated) {
+                connectedLabel = `${updated.title || "Untitled"} (${updated.browser})`;
+                connectedURL = updated.url;
+                break;
+              }
+            }
+          }
+        }, 900);
+        return;
+      }
+    }
+  }
+
   async function handleForwardPort(serial: string, port: number) {
     if (!port || port <= 0) return;
     forwardingBusy = true;
     errorMessage = "";
+    const prevTabIds = collectTabIds(devices);
+    const targetOpt = mobileOpenTarget;
     try {
-      const info = await ForwardLocalPort(serial, port, mobileOpenTarget);
+      const info = await ForwardLocalPort(serial, port, targetOpt);
       activeTunnels = await GetActiveTunnels();
       statusMessage = `Port localhost:${port} forwarded -> ${info.mobileUrl}`;
-      if (mobileOpenTarget !== "none") {
-        setTimeout(() => refreshAll(false), 1200);
+      if (targetOpt !== "none") {
+        void autoConnectTunnelTab(info, targetOpt, prevTabIds);
       }
     } catch (err: any) {
       errorMessage = String(err);
@@ -468,16 +650,18 @@
     if (!domainInput.trim()) return;
     forwardingBusy = true;
     errorMessage = "";
+    const prevTabIds = collectTabIds(devices);
+    const targetOpt = mobileOpenTarget;
     try {
       const info = await ForwardLocalDomain(
         serial,
         domainInput.trim(),
-        mobileOpenTarget,
+        targetOpt,
       );
       activeTunnels = await GetActiveTunnels();
       statusMessage = `Domain Bridge active: ${info.targetUrl} -> ${info.mobileUrl}`;
-      if (mobileOpenTarget !== "none") {
-        setTimeout(() => refreshAll(false), 1200);
+      if (targetOpt !== "none") {
+        void autoConnectTunnelTab(info, targetOpt, prevTabIds);
       }
     } catch (err: any) {
       errorMessage = String(err);
@@ -652,7 +836,10 @@
   async function handleToggleRoadmapVote(featureId: string) {
     try {
       const updatedVotes = await ToggleRoadmapVote(featureId);
-      appConfig = { ...appConfig, votedFeatureIds: updatedVotes };
+      appConfig = config.AppConfig.createFrom({
+        ...appConfig,
+        votedFeatureIds: updatedVotes,
+      });
     } catch (err: any) {
       errorMessage = String(err);
     }
@@ -712,6 +899,8 @@
       "telemetry:disconnected",
       (reason: string) => {
         connectedTabId = "";
+        connectedSessionKind = "";
+        connectedMobileSerial = "";
         connectedLabel = "";
         connectedURL = "";
         resetTelemetry();
@@ -750,8 +939,18 @@
       if (msg !== "cancelled") errorMessage = msg;
     });
 
+    const offSysbinProgress = EventsOn(
+      "sysbin:progress",
+      (p: DownloadProgress) => {
+        if (p?.message) {
+          bootstrapMessage = p.message;
+        }
+      },
+    );
+
     return () => {
       stopPreviewClock();
+      if (recordingTimer) clearInterval(recordingTimer);
       offConsole();
       offNetErr();
       offMeta();
@@ -761,6 +960,7 @@
       offPairErr();
       offDomPicked();
       offDomPickerErr();
+      offSysbinProgress();
     };
   });
 </script>
@@ -777,7 +977,9 @@
     {recordingPreset}
     {recordingPresets}
     {connectedLabel}
-    {devices}
+    canRecordDesktop={connectedSessionKind === "desktop"}
+    canRecordMobile={Boolean(activeMobileRecordSerial)}
+    mobileRecordSerial={activeMobileRecordSerial}
     {capturing}
     {loadingDevices}
     {hasUnreadWhatsNew}
@@ -790,8 +992,6 @@
     onDisconnect={handleDisconnect}
     onRefresh={() => refreshAll(false)}
     onOpenWirelessQR={handleOpenWirelessQR}
-    onOpenSettings={() => (showSettings = true)}
-    onOpenRoadmap={() => (showRoadmap = true)}
     onOpenWhatsNew={() => (showWhatsNew = true)}
   />
 
@@ -805,6 +1005,30 @@
     onNetworkChange={(val) => void handleNetworkChange(val)}
     onClearSiteData={handleClearSiteData}
   />
+
+  {#if bootstrappingBins || bootstrapError}
+    <div
+      class="mx-4 mt-3 bg-sky-950/60 border border-sky-800 rounded-lg px-3.5 py-2 text-xs text-sky-200 flex items-center justify-between gap-3"
+    >
+      <span>{bootstrappingBins ? bootstrapMessage : bootstrapError}</span>
+      <div class="flex items-center gap-2 shrink-0">
+        {#if !bootstrappingBins && bootstrapError}
+          <button
+            onclick={() => void runBinaryBootstrap()}
+            class="px-2.5 py-1 rounded bg-sky-600 hover:bg-sky-500 text-white font-semibold cursor-pointer"
+          >
+            Retry Download
+          </button>
+          <button
+            onclick={() => (bootstrapError = "")}
+            class="text-sky-400 hover:text-white cursor-pointer"
+          >
+            ✕
+          </button>
+        {/if}
+      </div>
+    </div>
+  {/if}
 
   {#if errorMessage}
     <div
@@ -922,8 +1146,8 @@
                       : 'bg-slate-900 hover:bg-slate-800 text-sky-300 border-slate-700'}"
                   >
                     {showcaseActive[dev.serial]
-                      ? "Stop Showcase"
-                      : "Showcase Mirror"}
+                      ? "Stop Mirror"
+                      : "Phone Mirroring"}
                   </button>
                 {/if}
               </div>
@@ -1094,7 +1318,7 @@
                 <div
                   class="flex flex-col gap-1.5 max-h-56 overflow-y-auto pr-1"
                 >
-                  {#each dev.tabs as tab}
+                  {#each dev.tabs as tab (tab.id)}
                     {@const isConnected = connectedTabId === tab.id}
                     {@const isConnecting = connectingId === tab.id}
                     {@const canConnect =
@@ -1127,8 +1351,9 @@
                           <button
                             onclick={() =>
                               handleConnectMobileTab(dev.serial, tab)}
-                            disabled={isConnecting || !canConnect}
-                            class="px-2.5 py-0.5 rounded font-medium transition cursor-pointer {canConnect
+                            disabled={Boolean(connectingId) || !canConnect}
+                            class="px-2.5 py-0.5 rounded font-medium transition cursor-pointer {canConnect &&
+                            !connectingId
                               ? 'bg-sky-500/20 hover:bg-sky-500 text-sky-300 hover:text-slate-950 border border-sky-500/40'
                               : 'bg-slate-800/50 text-slate-600 border border-slate-800 cursor-not-allowed'}"
                           >
@@ -1284,6 +1509,7 @@
     {sysStatus}
     {activeEncoderLabel}
     {storeInfo}
+    onOpenRoadmap={() => (showRoadmap = true)}
     onOpenSettings={() => (showSettings = true)}
   />
 </main>

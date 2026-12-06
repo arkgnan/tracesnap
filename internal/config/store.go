@@ -2,6 +2,7 @@ package config
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,9 +13,22 @@ const AppVersion = "0.1.1"
 
 // CustomBrowserEntry menyimpan path browser kustom yang ditambahkan pengguna
 type CustomBrowserEntry struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
-	Path string `json:"path"`
+	ID     string `json:"id"`
+	Name   string `json:"name"`
+	Path   string `json:"path"`
+	Engine string `json:"engine"` // "chromium" atau "gecko"
+}
+
+func normalizeBrowserEngine(entry CustomBrowserEntry) string {
+	eng := strings.ToLower(strings.TrimSpace(entry.Engine))
+	if eng == "chromium" || eng == "gecko" {
+		return eng
+	}
+	combined := strings.ToLower(entry.Name + " " + filepath.Base(entry.Path))
+	if strings.Contains(combined, "firefox") || strings.Contains(combined, "zen") || strings.Contains(combined, "gecko") {
+		return "gecko"
+	}
+	return "chromium"
 }
 
 // AppConfig merepresentasikan seluruh konfigurasi aplikasi TraceSnap
@@ -58,7 +72,12 @@ func NewStore() (*Store, error) {
 	}
 
 	if err := s.load(); err != nil {
-		// Jika file belum ada, simpan konfigurasi awal
+		if !errors.Is(err, os.ErrNotExist) {
+			// Backup file konfigurasi yang rusak sebelum membuat konfigurasi default baru
+			if raw, readErr := os.ReadFile(s.configPath); readErr == nil && len(raw) > 0 {
+				_ = os.WriteFile(s.configPath+".bak", raw, 0o644)
+			}
+		}
 		_ = s.saveLocked()
 	}
 
@@ -125,6 +144,9 @@ func (s *Store) load() error {
 	if loaded.CustomBrowsers == nil {
 		loaded.CustomBrowsers = []CustomBrowserEntry{}
 	}
+	for i := range loaded.CustomBrowsers {
+		loaded.CustomBrowsers[i].Engine = normalizeBrowserEngine(loaded.CustomBrowsers[i])
+	}
 	if loaded.VotedFeatureIDs == nil {
 		loaded.VotedFeatureIDs = []string{}
 	}
@@ -136,12 +158,23 @@ func (s *Store) load() error {
 }
 
 func (s *Store) saveLocked() error {
-	_ = os.MkdirAll(filepath.Dir(s.configPath), 0o755)
+	dir := filepath.Dir(s.configPath)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
 	raw, err := json.MarshalIndent(s.cfg, "", "  ")
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(s.configPath, raw, 0o644)
+	tmpPath := s.configPath + ".tmp"
+	if err := os.WriteFile(tmpPath, raw, 0o644); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, s.configPath); err != nil {
+		_ = os.Remove(tmpPath)
+		return os.WriteFile(s.configPath, raw, 0o644)
+	}
+	return nil
 }
 
 func (s *Store) GetConfig() AppConfig {
@@ -168,6 +201,9 @@ func (s *Store) UpdateConfig(next AppConfig) (AppConfig, error) {
 
 	if next.CustomBrowsers == nil {
 		next.CustomBrowsers = []CustomBrowserEntry{}
+	}
+	for i := range next.CustomBrowsers {
+		next.CustomBrowsers[i].Engine = normalizeBrowserEngine(next.CustomBrowsers[i])
 	}
 	if next.VotedFeatureIDs == nil {
 		next.VotedFeatureIDs = []string{}

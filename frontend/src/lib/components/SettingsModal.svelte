@@ -1,5 +1,11 @@
 <script lang="ts">
     import { config } from "../../../wailsjs/go/models";
+    import DropdownSelect from "./DropdownSelect.svelte";
+
+    const browserEngineOptions = [
+        { value: "chromium", label: "Chromium (CDP)" },
+        { value: "gecko", label: "Firefox / Gecko [Beta]" },
+    ] as const;
 
     interface Props {
         open: boolean;
@@ -41,30 +47,38 @@
 
     let newBrowserName = $state("");
     let newBrowserPath = $state("");
+    let newBrowserEngine = $state<"chromium" | "gecko">("chromium");
     let saving = $state(false);
+    let wasOpen = false;
 
     $effect(() => {
-        if (open && cfg) {
+        if (open && !wasOpen && cfg) {
             draft = config.AppConfig.createFrom({
                 ...cfg,
                 customBrowsers: [...(cfg.customBrowsers ?? [])],
                 votedFeatureIds: [...(cfg.votedFeatureIds ?? [])],
             });
+            newBrowserName = "";
+            newBrowserPath = "";
+            newBrowserEngine = "chromium";
         }
+        wasOpen = open;
     });
 
     function addBrowser() {
         if (!newBrowserName.trim() || !newBrowserPath.trim()) return;
         draft.customBrowsers = [
             ...draft.customBrowsers,
-            {
+            config.CustomBrowserEntry.createFrom({
                 id: `custom-${Date.now()}`,
                 name: newBrowserName.trim(),
                 path: newBrowserPath.trim(),
-            },
+                engine: newBrowserEngine,
+            }),
         ];
         newBrowserName = "";
         newBrowserPath = "";
+        newBrowserEngine = "chromium";
     }
 
     function removeBrowser(id: string) {
@@ -72,6 +86,9 @@
     }
 
     async function handleSaveClick() {
+        if (newBrowserName.trim() && newBrowserPath.trim()) {
+            addBrowser();
+        }
         saving = true;
         try {
             await onSave(draft);
@@ -239,20 +256,25 @@
                     <div
                         class="text-[11px] font-semibold uppercase text-slate-400"
                     >
-                        Custom Browser Path (Chromium / Portable Browser)
+                        Custom Browser Path (Chromium / Gecko Portable)
                     </div>
 
                     {#if draft.customBrowsers.length > 0}
                         <div class="flex flex-col gap-1.5">
-                            {#each draft.customBrowsers as cb}
+                            {#each draft.customBrowsers as cb (cb.id)}
                                 <div
                                     class="flex items-center justify-between gap-2 bg-slate-950 border border-slate-800 rounded px-3 py-1.5"
                                 >
                                     <div class="min-w-0">
                                         <div
-                                            class="font-semibold text-slate-200"
+                                            class="font-semibold text-slate-200 flex items-center gap-1.5"
                                         >
-                                            {cb.name}
+                                            <span>{cb.name}</span>
+                                            <span
+                                                class="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 uppercase"
+                                            >
+                                                {cb.engine || "chromium"}
+                                            </span>
                                         </div>
                                         <div
                                             class="text-[11px] font-mono text-slate-400 truncate"
@@ -276,13 +298,25 @@
                             type="text"
                             bind:value={newBrowserName}
                             placeholder="Name (e.g., Ungoogled Chromium)"
-                            class="w-48 bg-slate-950 border border-slate-700 rounded px-2.5 py-1.5 text-slate-200"
+                            class="w-44 bg-slate-950 border border-slate-700 rounded px-2.5 py-1.5 text-slate-200"
+                        />
+                        <DropdownSelect
+                            value={newBrowserEngine}
+                            options={browserEngineOptions}
+                            onchange={(val) => (newBrowserEngine = val)}
+                            sizeClass="text-xs"
+                            paddingClass="px-2.5 py-1.5"
+                            minWidthClass="min-w-[170px]"
+                            menuWidthClass="w-52"
+                            alignClass="left-0"
+                            menuPosition="top"
+                            ariaLabel="Select custom browser engine"
                         />
                         <input
                             type="text"
                             bind:value={newBrowserPath}
                             placeholder="/usr/bin/chromium or C:\...\chrome.exe"
-                            class="flex-1 min-w-[180px] bg-slate-950 border border-slate-700 rounded px-2.5 py-1.5 font-mono text-slate-200"
+                            class="flex-1 min-w-[160px] bg-slate-950 border border-slate-700 rounded px-2.5 py-1.5 font-mono text-slate-200"
                         />
                         <button
                             onclick={async () => {

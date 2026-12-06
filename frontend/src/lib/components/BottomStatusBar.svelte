@@ -5,11 +5,17 @@
         sysStatus: sysbin.EnvironmentStatus | null;
         activeEncoderLabel: string;
         storeInfo: config.StoreInfo | null;
+        onOpenRoadmap: () => void;
         onOpenSettings: () => void;
     }
 
-    let { sysStatus, activeEncoderLabel, storeInfo, onOpenSettings }: Props =
-        $props();
+    let {
+        sysStatus,
+        activeEncoderLabel,
+        storeInfo,
+        onOpenRoadmap,
+        onOpenSettings,
+    }: Props = $props();
 </script>
 
 <footer
@@ -29,20 +35,29 @@
         </span>
     </div>
 
-    <div class="flex items-center gap-2.5">
-        {#if storeInfo}
-            <button
-                onclick={onOpenSettings}
-                class="px-2 py-0.5 rounded border text-[10px] font-medium cursor-pointer transition {storeInfo.isPortable
-                    ? 'bg-emerald-950/60 text-emerald-300 border-emerald-700/60 hover:bg-emerald-900/60'
-                    : 'bg-slate-800 text-slate-400 border-slate-700 hover:text-slate-200'}"
-                title={storeInfo.configPath}
-            >
-                {storeInfo.isPortable
-                    ? "● Portable Mode (./data)"
-                    : "Standard Config"}
-            </button>
-        {/if}
-        <span class="text-slate-500">TraceSnap Local-First Inspector</span>
+    <div class="flex items-center gap-2">
+        <button
+            onclick={onOpenRoadmap}
+            class="px-2.5 py-0.5 rounded border border-slate-700 bg-slate-800/80 hover:bg-slate-700 text-indigo-300 text-[11px] font-medium cursor-pointer transition"
+            title="Roadmap & Feature Voting"
+        >
+            Roadmap
+        </button>
+
+        <button
+            onclick={onOpenSettings}
+            class="px-2.5 py-0.5 rounded border text-[11px] font-medium cursor-pointer transition {storeInfo?.isPortable
+                ? 'bg-emerald-950/60 text-emerald-300 border-emerald-700/60 hover:bg-emerald-900/60'
+                : 'bg-slate-800 text-slate-200 border-slate-700 hover:bg-slate-700'}"
+            title={storeInfo?.configPath
+                ? `Settings (${storeInfo.isPortable ? 'Portable Mode' : 'Standard'}) — ${storeInfo.configPath}`
+                : "Browser Paths, Storage & Portable Mode Settings"}
+        >
+            {storeInfo?.isPortable ? "● ⚙ Settings (Portable)" : "⚙ Settings"}
+        </button>
+
+        <span class="text-slate-500 hidden sm:inline">
+            TraceSnap Local-First Inspector
+        </span>
     </div>
 </footer>

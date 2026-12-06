@@ -11,6 +11,8 @@ type Adapter interface {
 	SetNetworkCondition(profile string) error
 	ClearSiteData() error
 	CaptureScreenshot() (string, error)
+	StartScreencast(opts ScreencastOptions, onFrame func(jpegData []byte)) error
+	StopScreencast() error
 	GetMetadata() (ViewportMetrics, error)
 	ReplayInBrowser(req ReplayRequest) (ReplayResponse, error)
 	StartElementPicker(onPicked func(state DOMElementState, err error)) error
@@ -62,17 +64,24 @@ func (m *SessionManager) Connect(target TargetInfo, handlers EventHandlers) erro
 	m.mu.Unlock()
 
 	if err := adapter.Connect(target, handlers); err != nil {
+		_ = adapter.Close()
 		return err
 	}
 
 	m.mu.Lock()
+	if m.active != nil {
+		_ = m.active.Close()
+	}
 	m.active = adapter
 	m.target = &target
 	m.mu.Unlock()
 
-	if meta, err := adapter.GetMetadata(); err == nil && handlers.OnMetadata != nil {
-		handlers.OnMetadata(meta)
-	}
+	// Ambil metadata secara asinkron agar perpindahan antar tab (khususnya tab berat/loading) tidak memblokir UI
+	go func(ad Adapter, h EventHandlers) {
+		if meta, err := ad.GetMetadata(); err == nil && h.OnMetadata != nil {
+			h.OnMetadata(meta)
+		}
+	}(adapter, handlers)
 
 	return nil
 }
@@ -117,6 +126,35 @@ func (m *SessionManager) CaptureScreenshot() (string, error) {
 		return "", fmt.Errorf("tidak ada sesi browser aktif")
 	}
 	return adapter.CaptureScreenshot()
+}
+
+func (m *SessionManager) ActiveEngine() string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.active == nil || m.target == nil {
+		return ""
+	}
+	return m.target.Engine
+}
+
+func (m *SessionManager) StartScreencast(opts ScreencastOptions, onFrame func(jpegData []byte)) error {
+	m.mu.Lock()
+	adapter := m.active
+	m.mu.Unlock()
+	if adapter == nil {
+		return fmt.Errorf("tidak ada sesi browser aktif")
+	}
+	return adapter.StartScreencast(opts, onFrame)
+}
+
+func (m *SessionManager) StopScreencast() error {
+	m.mu.Lock()
+	adapter := m.active
+	m.mu.Unlock()
+	if adapter == nil {
+		return nil
+	}
+	return adapter.StopScreencast()
 }
 
 func (m *SessionManager) GetDOMDiff() (DOMPatch, error) {

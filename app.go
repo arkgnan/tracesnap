@@ -37,13 +37,21 @@ type App struct {
 }
 
 func NewApp() *App {
-	env := sysbin.CheckEnvironment()
+	cfgStore, _ := config.NewStore()
+	binDir := ""
+	if cfgStore != nil {
+		binDir = sysbin.ManagedBinDir(cfgStore.GetInfo().DataDir)
+	} else {
+		binDir = sysbin.ManagedBinDir("")
+	}
+	env := sysbin.CheckEnvironmentIn(binDir)
 	adbCli := adb.NewClient(env.ADB.Path)
 
 	sm := protocol.NewSessionManager()
 	sm.RegisterEngine("chromium", cdp.NewAdapter)
 	sm.RegisterEngine("gecko", firefox.NewAdapter)
-	cfgStore, _ := config.NewStore()
+	rec := media.NewRecorderManager(env.FFmpeg.Path, env.Scrcpy.Path, env.ADB.Path)
+	rec.SetScreencastSource(sm)
 
 	return &App{
 		adbClient: adbCli,
@@ -52,9 +60,27 @@ func NewApp() *App {
 		launcher:  desktop.NewLauncher(),
 		scrcpy:    media.NewScrcpyManager(env.Scrcpy.Path),
 		session:   sm,
-		recorder:  media.NewRecorderManager(env.FFmpeg.Path, env.Scrcpy.Path, env.ADB.Path),
+		recorder:  rec,
 		cfgStore:  cfgStore,
 	}
+}
+
+func (a *App) managedBinDir() string {
+	if a.cfgStore != nil {
+		return sysbin.ManagedBinDir(a.cfgStore.GetInfo().DataDir)
+	}
+	return sysbin.ManagedBinDir("")
+}
+
+func (a *App) applyEnvironmentPaths(env sysbin.EnvironmentStatus) {
+	if env.ADB.Available {
+		a.adbClient.SetADBPath(env.ADB.Path)
+		a.wireless.SetADBPath(env.ADB.Path)
+	}
+	if env.Scrcpy.Available {
+		a.scrcpy.SetScrcpyPath(env.Scrcpy.Path)
+	}
+	a.recorder.UpdatePaths(env.FFmpeg.Path, env.Scrcpy.Path, env.ADB.Path)
 }
 
 func (a *App) startup(ctx context.Context) {
@@ -91,7 +117,19 @@ func (a *App) buildEventHandlers() protocol.EventHandlers {
 // --- Diagnostik & Perangkat ---
 
 func (a *App) GetSystemStatus() sysbin.EnvironmentStatus {
-	return sysbin.CheckEnvironment()
+	env := sysbin.CheckEnvironmentIn(a.managedBinDir())
+	a.applyEnvironmentPaths(env)
+	return env
+}
+
+func (a *App) EnsureSystemBinaries() (sysbin.EnvironmentStatus, error) {
+	env, err := sysbin.EnsureBinaries(a.ctx, a.managedBinDir(), func(p sysbin.DownloadProgress) {
+		if a.ctx != nil {
+			wailsRuntime.EventsEmit(a.ctx, "sysbin:progress", p)
+		}
+	})
+	a.applyEnvironmentPaths(env)
+	return env, err
 }
 
 func (a *App) GetDesktopBrowsers() []desktop.BrowserInfo {
@@ -101,10 +139,16 @@ func (a *App) GetDesktopBrowsers() []desktop.BrowserInfo {
 		if strings.TrimSpace(cb.Path) == "" {
 			continue
 		}
+		eng := strings.ToLower(strings.TrimSpace(cb.Engine))
+		if eng != "gecko" {
+			eng = "chromium"
+		}
 		detected = append(detected, desktop.BrowserInfo{
-			ID:   cb.ID,
-			Name: cb.Name,
-			Path: cb.Path,
+			ID:     cb.ID,
+			Name:   cb.Name,
+			Engine: eng,
+			Path:   cb.Path,
+			IsBeta: eng == "gecko",
 		})
 	}
 	return detected
@@ -164,6 +208,11 @@ func (a *App) StopWirelessPairing() {
 // --- Showcase Mode (scrcpy) ---
 
 func (a *App) StartShowcaseMode(opts media.ShowcaseOptions) error {
+	if opts.Serial != "" {
+		if activeSerial, err := a.adbClient.EnsureConnected(opts.Serial); err == nil && activeSerial != "" {
+			opts.Serial = activeSerial
+		}
+	}
 	return a.scrcpy.StartShowcase(opts, func(serial string) {
 		wailsRuntime.EventsEmit(a.ctx, "showcase:closed", serial)
 	})
@@ -180,6 +229,13 @@ func (a *App) GetActiveEncoder() media.EncoderInfo {
 }
 
 func (a *App) StartScreenRecording(mode string, preset string, mobileSerial string) (media.RecordingStatus, error) {
+	if media.RecordingMode(mode) == media.RecordMobile && mobileSerial != "" {
+		activeSerial, err := a.adbClient.EnsureConnected(mobileSerial)
+		if err != nil {
+			return media.RecordingStatus{}, err
+		}
+		mobileSerial = activeSerial
+	}
 	return a.recorder.StartRecording(media.RecordingMode(mode), media.QualityPreset(preset), mobileSerial)
 }
 
@@ -232,12 +288,28 @@ func (a *App) ConnectMobileTab(serial string, tab adb.BrowserTab) error {
 		WebSocketURL: tab.WebSocketURL,
 	}
 
-	if tab.Engine == "gecko" && tab.SocketName != "" {
-		port, err := a.adbClient.ForwardAbstractSocket(serial, tab.SocketName)
+	if tab.Engine == "gecko" {
+		sockName := tab.SocketName
+		if sockName == "" {
+			sockName = "org.mozilla.firefox/firefox-debugger-socket"
+		}
+		activeSerial, err := a.adbClient.EnsureConnected(serial)
+		if err != nil {
+			return err
+		}
+		go a.adbClient.FocusBrowserOnDevice(activeSerial, sockName, "gecko")
+		port, err := a.adbClient.ForwardAbstractSocket(activeSerial, sockName)
 		if err != nil {
 			return err
 		}
 		target.TCPAddr = fmt.Sprintf("127.0.0.1:%d", port)
+	} else {
+		// Pastikan port forward lokal untuk Chromium dibuat ulang jika sempat putus pada Wireless ADB
+		wsURL, _, err := a.adbClient.ResolveChromiumTabWebSocket(serial, tab.SocketName, tab.ID, tab.URL)
+		if err != nil {
+			return err
+		}
+		target.WebSocketURL = wsURL
 	}
 
 	return a.session.Connect(target, a.buildEventHandlers())
@@ -338,7 +410,9 @@ func (a *App) CopyScreenshotToClipboard(base64PNG string) error {
 		_, _ = tmpFile.Write(raw)
 		_ = tmpFile.Close()
 		psCmd := fmt.Sprintf(`Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.Clipboard]::SetImage([System.Drawing.Image]::FromFile('%s'))`, strings.ReplaceAll(tmpFile.Name(), `'`, `''`))
-		return exec.Command("powershell", "-NoProfile", "-Command", psCmd).Run()
+		psExec := exec.Command("powershell", "-NoProfile", "-Command", psCmd)
+		sysbin.HideConsoleWindow(psExec)
+		return psExec.Run()
 	default:
 		return fmt.Errorf("OS %s belum didukung untuk clipboard gambar", runtime.GOOS)
 	}

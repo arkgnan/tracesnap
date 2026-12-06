@@ -64,3 +64,11 @@ type DOMPatch struct {
 	TargetTag  string `json:"targetTag"`
 	DiffText   string `json:"diffText"`
 }
+
+type ScreencastOptions struct {
+	Format        string `json:"format"`
+	Quality       int    `json:"quality"`
+	MaxWidth      int    `json:"maxWidth"`
+	MaxHeight     int    `json:"maxHeight"`
+	EveryNthFrame int    `json:"everyNthFrame"`
+}

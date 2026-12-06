@@ -1,6 +1,5 @@
 <script lang="ts">
     import DropdownSelect from "./DropdownSelect.svelte";
-    import type { adb } from "../../../wailsjs/go/models";
 
     interface Props {
         appVersion: string;
@@ -10,7 +9,9 @@
         recordingPreset: string;
         recordingPresets: readonly { value: string; label: string }[];
         connectedLabel: string;
-        devices: adb.MobileDevice[];
+        canRecordDesktop: boolean;
+        canRecordMobile: boolean;
+        mobileRecordSerial: string;
         capturing: boolean;
         loadingDevices: boolean;
         hasUnreadWhatsNew: boolean;
@@ -21,8 +22,6 @@
         onDisconnect: () => void;
         onRefresh: () => void;
         onOpenWirelessQR: () => void;
-        onOpenSettings: () => void;
-        onOpenRoadmap: () => void;
         onOpenWhatsNew: () => void;
     }
 
@@ -34,7 +33,9 @@
         recordingPreset,
         recordingPresets,
         connectedLabel,
-        devices,
+        canRecordDesktop,
+        canRecordMobile,
+        mobileRecordSerial,
         capturing,
         loadingDevices,
         hasUnreadWhatsNew,
@@ -45,8 +46,6 @@
         onDisconnect,
         onRefresh,
         onOpenWirelessQR,
-        onOpenSettings,
-        onOpenRoadmap,
         onOpenWhatsNew,
     }: Props = $props();
 
@@ -95,7 +94,7 @@
                         : `Stop REC (${formatDuration(recordingSeconds)})`}
                 </span>
             </button>
-        {:else if connectedLabel}
+        {:else if canRecordDesktop || canRecordMobile}
             <DropdownSelect
                 value={recordingPreset}
                 options={recordingPresets}
@@ -106,24 +105,24 @@
                 buttonClass="bg-slate-800 hover:bg-slate-700 text-slate-200 border-slate-700"
                 ariaLabel="Recording quality preset"
             />
-            <button
-                onclick={() => onStartRecord("desktop")}
-                class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-rose-600/20 hover:bg-rose-600 text-rose-300 hover:text-white border border-rose-500/40 transition cursor-pointer"
-                title="Record Desktop Screen with Hardware Acceleration"
-            >
-                ● Rec Desktop
-            </button>
-        {/if}
-
-        {#if !isRecording && devices.find((d) => d.state === "device")}
-            {@const readyDev = devices.find((d) => d.state === "device")!}
-            <button
-                onclick={() => onStartRecord("mobile", readyDev.serial)}
-                class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-indigo-600/20 hover:bg-indigo-600 text-indigo-300 hover:text-white border border-indigo-500/40 transition cursor-pointer"
-                title="Record Android Screen (Zero-Copy H.264 Remux)"
-            >
-                ● Rec Mobile
-            </button>
+            {#if canRecordDesktop}
+                <button
+                    onclick={() => onStartRecord("desktop")}
+                    class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-rose-600/20 hover:bg-rose-600 text-rose-300 hover:text-white border border-rose-500/40 transition cursor-pointer"
+                    title="Record Desktop Viewport (CDP Screencast / Hardware Accelerated)"
+                >
+                    ● Rec Desktop
+                </button>
+            {/if}
+            {#if canRecordMobile && mobileRecordSerial}
+                <button
+                    onclick={() => onStartRecord("mobile", mobileRecordSerial)}
+                    class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-indigo-600/20 hover:bg-indigo-600 text-indigo-300 hover:text-white border border-indigo-500/40 transition cursor-pointer"
+                    title="Record Android Screen (Zero-Copy H.264 Remux)"
+                >
+                    ● Rec Mobile
+                </button>
+            {/if}
         {/if}
 
         {#if connectedLabel}
@@ -157,24 +156,6 @@
             title="Connect Android via Wi-Fi QR Code (Android 11+)"
         >
             Wireless QR
-        </button>
-
-        <div class="h-4 w-px bg-slate-800 mx-0.5"></div>
-
-        <button
-            onclick={onOpenRoadmap}
-            class="px-2.5 py-1.5 rounded-lg text-xs font-medium bg-slate-800/80 hover:bg-slate-700 text-indigo-300 border border-slate-700 transition cursor-pointer"
-            title="Roadmap & Feature Voting"
-        >
-            Roadmap
-        </button>
-
-        <button
-            onclick={onOpenSettings}
-            class="px-2.5 py-1.5 rounded-lg text-xs font-medium bg-slate-800/80 hover:bg-slate-700 text-slate-200 border border-slate-700 transition cursor-pointer"
-            title="Browser Paths, Storage & Portable Mode Settings"
-        >
-            ⚙ Settings
         </button>
     </div>
 </header>

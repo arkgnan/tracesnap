@@ -31,6 +31,15 @@ func NewScrcpyManager(scrcpyPath string) *ScrcpyManager {
 	}
 }
 
+func (m *ScrcpyManager) SetScrcpyPath(scrcpyPath string) {
+	if scrcpyPath == "" {
+		return
+	}
+	m.mu.Lock()
+	m.scrcpyPath = scrcpyPath
+	m.mu.Unlock()
+}
+
 func (m *ScrcpyManager) StartShowcase(opts ShowcaseOptions, onClosed func(serial string)) error {
 	if opts.Serial == "" {
 		return fmt.Errorf("serial perangkat Android kosong")

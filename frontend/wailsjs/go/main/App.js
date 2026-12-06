@@ -42,6 +42,10 @@ export function EnablePortableMode() {
   return window['go']['main']['App']['EnablePortableMode']();
 }
 
+export function EnsureSystemBinaries() {
+  return window['go']['main']['App']['EnsureSystemBinaries']();
+}
+
 export function ExportTelemetryLogs(arg1) {
   return window['go']['main']['App']['ExportTelemetryLogs'](arg1);
 }

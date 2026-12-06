@@ -7,6 +7,7 @@ import (
 	"math/rand"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/godbus/dbus/v5"
@@ -22,6 +23,7 @@ const (
 
 // PortalScreenCastSession menyimpan hasil negosiasi D-Bus XDG Desktop Portal
 type PortalScreenCastSession struct {
+	closeOnce     sync.Once
 	conn          *dbus.Conn
 	sessionHandle dbus.ObjectPath
 	NodeID        uint32
@@ -31,12 +33,17 @@ type PortalScreenCastSession struct {
 
 // OpenWaylandScreenCast membuka dialog native KDE/GNOME ScreenCast Portal dan mengembalikan PipeWire FD + Node ID
 func OpenWaylandScreenCast() (*PortalScreenCastSession, error) {
-	conn, err := dbus.SessionBus()
+	conn, err := dbus.ConnectSessionBus()
 	if err != nil {
 		return nil, fmt.Errorf("gagal terhubung ke D-Bus session bus: %w", err)
 	}
+	names := conn.Names()
+	if len(names) == 0 {
+		_ = conn.Close()
+		return nil, fmt.Errorf("nama koneksi D-Bus kosong")
+	}
 
-	sender := strings.ReplaceAll(strings.TrimPrefix(conn.Names()[0], ":"), ".", "_")
+	sender := strings.ReplaceAll(strings.TrimPrefix(names[0], ":"), ".", "_")
 	rng := rand.New(rand.NewSource(time.Now().UnixNano()))
 
 	nextToken := func(prefix string) string {
@@ -138,17 +145,19 @@ func (s *PortalScreenCastSession) Close() {
 	if s == nil {
 		return
 	}
-	if s.fdFile != nil {
-		_ = s.fdFile.Close()
-		s.fdFile = nil
-	}
-	if s.conn != nil {
-		if s.sessionHandle != "" {
-			_ = s.conn.Object(portalBusName, s.sessionHandle).Call(sessionInterface+".Close", 0).Err
+	s.closeOnce.Do(func() {
+		if s.fdFile != nil {
+			_ = s.fdFile.Close()
+			s.fdFile = nil
 		}
-		_ = s.conn.Close()
-		s.conn = nil
-	}
+		if s.conn != nil {
+			if s.sessionHandle != "" {
+				_ = s.conn.Object(portalBusName, s.sessionHandle).Call(sessionInterface+".Close", 0).Err
+			}
+			_ = s.conn.Close()
+			s.conn = nil
+		}
+	})
 }
 
 func callPortalMethod(

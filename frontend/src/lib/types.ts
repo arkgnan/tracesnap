@@ -28,3 +28,10 @@ export interface ViewportMetrics {
   userAgent: string;
   origin: string;
 }
+
+export interface DownloadProgress {
+  tool: string;
+  stage: string;
+  percent: number;
+  message: string;
+}

@@ -28,10 +28,48 @@ type MobileDevice struct {
 	Tabs           []BrowserTab `json:"tabs"`
 }
 
+func extractMDNSHardwareSerial(transportID string) string {
+	// Format instance Android Wireless ADB: adb-<ro.serialno>-<6chars>._adb-tls-connect._tcp
+	if strings.HasPrefix(transportID, "adb-") && strings.Contains(transportID, "._adb-tls-connect._tcp") {
+		trimmed := strings.TrimPrefix(transportID, "adb-")
+		if idx := strings.Index(trimmed, "._adb-tls-connect._tcp"); idx > 0 {
+			trimmed = trimmed[:idx]
+		}
+		if dashIdx := strings.LastIndex(trimmed, "-"); dashIdx > 0 {
+			return trimmed[:dashIdx]
+		}
+	}
+	return transportID
+}
+
+func hasOfflineWirelessTransport(raw string) bool {
+	for _, line := range strings.Split(strings.TrimSpace(raw), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) >= 2 && fields[1] == "offline" {
+			if strings.Contains(fields[0], "_adb-tls-connect._tcp") || strings.Contains(fields[0], ":") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func (c *Client) ListDevices() ([]MobileDevice, error) {
 	raw, err := c.HostCommand("host:devices-l")
 	if err != nil {
+		if strings.Contains(err.Error(), "adb binary not found") {
+			return []MobileDevice{}, nil
+		}
 		return nil, err
+	}
+
+	// Pulihkan otomatis transport Wireless ADB yang masih berstatus "offline" akibat transisi TLS handshake
+	if hasOfflineWirelessTransport(raw) {
+		_, _ = c.HostCommand("host:reconnect-offline")
+		time.Sleep(400 * time.Millisecond)
+		if refreshed, retryErr := c.HostCommand("host:devices-l"); retryErr == nil {
+			raw = refreshed
+		}
 	}
 
 	devices := make([]MobileDevice, 0)
@@ -62,7 +100,7 @@ func (c *Client) ListDevices() ([]MobileDevice, error) {
 			Tabs:   make([]BrowserTab, 0),
 		}
 
-		hwSerial := transportID
+		hwSerial := extractMDNSHardwareSerial(transportID)
 		if dev.State == "device" {
 			if rawSerial, err := c.Shell(dev.Serial, "getprop ro.serialno"); err == nil {
 				if trimmed := strings.TrimSpace(rawSerial); trimmed != "" {

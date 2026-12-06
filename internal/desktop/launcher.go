@@ -68,6 +68,10 @@ func (l *Launcher) Launch(browser BrowserInfo, startURL string) (protocol.Target
 			"--disable-extensions",
 			"--disable-sync",
 			"--disable-background-networking",
+			"--disable-backgrounding-occluded-windows",
+			"--disable-renderer-backgrounding",
+			"--disable-background-timer-throttling",
+			"--disable-features=CalculateNativeWinOcclusion",
 			startURL,
 		}
 		cmd = exec.Command(browser.Path, args...)

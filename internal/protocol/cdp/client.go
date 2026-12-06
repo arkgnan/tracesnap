@@ -1,6 +1,7 @@
 package cdp
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -34,6 +35,7 @@ type cachedRequest struct {
 
 type Client struct {
 	conn         *websocket.Conn
+	urlMu        sync.RWMutex
 	targetURL    string
 	writeMu      sync.Mutex
 	pendMu       sync.Mutex
@@ -45,6 +47,9 @@ type Client struct {
 	closed       atomic.Bool
 	pickerCancel chan struct{}
 	domBaseline  *protocol.DOMElementState
+	screencastMu sync.RWMutex
+	screencastCb func([]byte)
+	ackCh        chan int
 }
 
 func NewAdapter() protocol.Adapter {
@@ -62,11 +67,18 @@ func (c *Client) Connect(target protocol.TargetInfo, handlers protocol.EventHand
 	dialer := websocket.Dialer{HandshakeTimeout: 4 * time.Second}
 	conn, _, err := dialer.Dial(target.WebSocketURL, nil)
 	if err != nil {
+		// Tab background Android yang baru diaktifkan terkadang butuh ~150ms menyiapkan DevTools agent
+		time.Sleep(180 * time.Millisecond)
+		conn, _, err = dialer.Dial(target.WebSocketURL, nil)
+	}
+	if err != nil {
 		return fmt.Errorf("gagal terhubung ke CDP WebSocket: %w", err)
 	}
 
 	c.conn = conn
+	c.urlMu.Lock()
 	c.targetURL = target.URL
+	c.urlMu.Unlock()
 	c.handlers = handlers
 	c.closed.Store(false)
 
@@ -81,11 +93,13 @@ func (c *Client) Connect(target protocol.TargetInfo, handlers protocol.EventHand
 		return err
 	}
 	_, _ = c.sendCommand("Page.enable", nil)
+	_ = c.sendFireAndForget("Page.bringToFront", nil)
 
 	return nil
 }
 
 func (c *Client) Close() error {
+	_ = c.StopScreencast()
 	if c.closed.Swap(true) {
 		return nil
 	}
@@ -94,6 +108,26 @@ func (c *Client) Close() error {
 		return c.conn.Close()
 	}
 	return nil
+}
+
+func (c *Client) sendFireAndForget(method string, params interface{}) error {
+	if c.closed.Load() || c.conn == nil {
+		return fmt.Errorf("koneksi CDP sudah ditutup")
+	}
+	id := c.seq.Add(1)
+	payload := map[string]interface{}{
+		"id":     id,
+		"method": method,
+	}
+	if params != nil {
+		payload["params"] = params
+	}
+	c.writeMu.Lock()
+	_ = c.conn.SetWriteDeadline(time.Now().Add(2 * time.Second))
+	err := c.conn.WriteJSON(payload)
+	_ = c.conn.SetWriteDeadline(time.Time{})
+	c.writeMu.Unlock()
+	return err
 }
 
 func (c *Client) sendCommand(method string, params interface{}) (json.RawMessage, error) {
@@ -352,6 +386,44 @@ func (c *Client) handleEvent(method string, rawParams json.RawMessage) {
 			RequestPayload: req.PostData,
 			Timestamp:      time.Now().UnixMilli(),
 		})
+
+	case "Page.frameNavigated":
+		var p struct {
+			Frame struct {
+				ParentID string `json:"parentId"`
+				URL      string `json:"url"`
+			} `json:"frame"`
+		}
+		if err := json.Unmarshal(rawParams, &p); err == nil && p.Frame.ParentID == "" && p.Frame.URL != "" {
+			c.urlMu.Lock()
+			c.targetURL = p.Frame.URL
+			c.urlMu.Unlock()
+		}
+
+	case "Page.screencastFrame":
+		var p struct {
+			Data      string `json:"data"`
+			SessionID int    `json:"sessionId"`
+		}
+		if err := json.Unmarshal(rawParams, &p); err != nil {
+			return
+		}
+
+		c.screencastMu.RLock()
+		cb := c.screencastCb
+		if c.ackCh != nil {
+			select {
+			case c.ackCh <- p.SessionID:
+			default:
+			}
+		}
+		c.screencastMu.RUnlock()
+
+		if cb != nil && p.Data != "" {
+			if raw, err := base64.StdEncoding.DecodeString(p.Data); err == nil && len(raw) > 0 {
+				cb(raw)
+			}
+		}
 	}
 }
 
@@ -395,8 +467,11 @@ func (c *Client) ClearSiteData() error {
 }
 
 func (c *Client) CaptureScreenshot() (string, error) {
-	if !strings.HasPrefix(c.targetURL, "http://") && !strings.HasPrefix(c.targetURL, "https://") {
-		return "", fmt.Errorf("halaman internal browser (%s) tidak mendukung screenshot CDP; pilih tab web (http/https)", c.targetURL)
+	c.urlMu.RLock()
+	curURL := c.targetURL
+	c.urlMu.RUnlock()
+	if !strings.HasPrefix(curURL, "http://") && !strings.HasPrefix(curURL, "https://") {
+		return "", fmt.Errorf("halaman internal browser (%s) tidak mendukung screenshot CDP; pilih tab web (http/https)", curURL)
 	}
 
 	_, _ = c.sendCommand("Page.bringToFront", nil)
@@ -416,6 +491,125 @@ func (c *Client) CaptureScreenshot() (string, error) {
 		return "", err
 	}
 	return out.Data, nil
+}
+
+func (c *Client) StartScreencast(opts protocol.ScreencastOptions, onFrame func(jpegData []byte)) error {
+	c.urlMu.RLock()
+	curURL := c.targetURL
+	c.urlMu.RUnlock()
+	if strings.HasPrefix(curURL, "chrome://") ||
+		strings.HasPrefix(curURL, "edge://") ||
+		strings.HasPrefix(curURL, "brave://") ||
+		strings.HasPrefix(curURL, "devtools://") {
+		return fmt.Errorf("internal browser page (%s) does not support CDP screencast; open an http/https page", curURL)
+	}
+
+	_ = c.StopScreencast()
+
+	_, _ = c.sendCommand("Page.enable", nil)
+	_, _ = c.sendCommand("Emulation.setFocusEmulationEnabled", map[string]interface{}{"enabled": true})
+	_, _ = c.sendCommand("Page.setWebLifecycleState", map[string]interface{}{"state": "active"})
+	_ = c.sendFireAndForget("Page.bringToFront", nil)
+
+	format := opts.Format
+	if format == "" {
+		format = "jpeg"
+	}
+	quality := opts.Quality
+	if quality <= 0 || quality > 100 {
+		quality = 82
+	}
+	everyNth := opts.EveryNthFrame
+	if everyNth <= 0 {
+		everyNth = 1
+	}
+
+	var gotFrame atomic.Bool
+	wrappedCb := func(data []byte) {
+		gotFrame.Store(true)
+		if onFrame != nil {
+			onFrame(data)
+		}
+	}
+
+	ackCh := make(chan int, 32)
+	c.screencastMu.Lock()
+	c.screencastCb = wrappedCb
+	c.ackCh = ackCh
+	c.screencastMu.Unlock()
+
+	go func(ch <-chan int) {
+		for sid := range ch {
+			_ = c.sendFireAndForget("Page.screencastFrameAck", map[string]interface{}{
+				"sessionId": sid,
+			})
+		}
+	}(ackCh)
+
+	params := map[string]interface{}{
+		"format":        format,
+		"quality":       quality,
+		"everyNthFrame": everyNth,
+	}
+	if opts.MaxWidth > 0 {
+		params["maxWidth"] = opts.MaxWidth
+	}
+	if opts.MaxHeight > 0 {
+		params["maxHeight"] = opts.MaxHeight
+	}
+
+	if _, err := c.sendCommand("Page.startScreencast", params); err != nil {
+		_ = c.StopScreencast()
+		return err
+	}
+
+	// Seed frame awal jika halaman statis pada Wayland belum memicu repaint compositor
+	go func(q int) {
+		time.Sleep(180 * time.Millisecond)
+		if gotFrame.Load() || c.closed.Load() {
+			return
+		}
+		res, err := c.sendCommand("Page.captureScreenshot", map[string]interface{}{
+			"format":      "jpeg",
+			"quality":     q,
+			"fromSurface": true,
+		})
+		if err != nil || gotFrame.Load() {
+			return
+		}
+		var out struct {
+			Data string `json:"data"`
+		}
+		if json.Unmarshal(res, &out) == nil && out.Data != "" {
+			if raw, decErr := base64.StdEncoding.DecodeString(out.Data); decErr == nil && len(raw) > 0 {
+				c.screencastMu.RLock()
+				cb := c.screencastCb
+				c.screencastMu.RUnlock()
+				if cb != nil && !gotFrame.Load() {
+					cb(raw)
+				}
+			}
+		}
+	}(quality)
+
+	return nil
+}
+
+func (c *Client) StopScreencast() error {
+	c.screencastMu.Lock()
+	ch := c.ackCh
+	wasActive := c.screencastCb != nil || ch != nil
+	c.screencastCb = nil
+	c.ackCh = nil
+	c.screencastMu.Unlock()
+
+	if ch != nil {
+		close(ch)
+	}
+	if wasActive && !c.closed.Load() {
+		_ = c.sendFireAndForget("Page.stopScreencast", nil)
+	}
+	return nil
 }
 
 func (c *Client) GetMetadata() (protocol.ViewportMetrics, error) {

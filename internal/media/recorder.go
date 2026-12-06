@@ -5,7 +5,9 @@ import (
 	"context"
 	"encoding/base64"
 	"fmt"
+	"image/jpeg"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"os"
@@ -15,7 +17,11 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
+
+	"tracesnap/internal/protocol"
+	"tracesnap/internal/sysbin"
 )
 
 type RecordingMode string
@@ -105,20 +111,32 @@ type VideoPreviewInfo struct {
 	StreamURL   string  `json:"streamURL"`
 }
 
+type ScreencastSource interface {
+	ActiveEngine() string
+	StartScreencast(opts protocol.ScreencastOptions, onFrame func(jpegData []byte)) error
+	StopScreencast() error
+}
+
 type RecorderManager struct {
-	mu            sync.Mutex
-	cmd           *exec.Cmd
-	stdin         io.WriteCloser
-	stderrBuf     *bytes.Buffer
-	cancel        context.CancelFunc
-	portalSession *PortalScreenCastSession
-	status        RecordingStatus
-	ffmpegPath    string
-	scrcpyPath    string
-	adbPath       string
-	activeMobile  string
-	usedADBPlain  bool
-	cachedEnc     *EncoderInfo
+	mu             sync.Mutex
+	starting       bool
+	cmd            *exec.Cmd
+	procDone       chan struct{}
+	stdin          io.WriteCloser
+	stderrBuf      *bytes.Buffer
+	cancel         context.CancelFunc
+	portalSession  *PortalScreenCastSession
+	screencast     ScreencastSource
+	usedScreencast bool
+	stopPacerFn    func()
+	pacerDone      chan struct{}
+	status         RecordingStatus
+	ffmpegPath     string
+	scrcpyPath     string
+	adbPath        string
+	activeMobile   string
+	usedADBPlain   bool
+	cachedEnc      *EncoderInfo
 
 	previewAddr string
 	previewOnce sync.Once
@@ -126,17 +144,35 @@ type RecorderManager struct {
 	previewMu   sync.RWMutex
 }
 
+func (r *RecorderManager) SetScreencastSource(src ScreencastSource) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.screencast = src
+}
+
 func NewRecorderManager(ffmpegPath, scrcpyPath, adbPath string) *RecorderManager {
-	rm := &RecorderManager{
+	// Deteksi encoder dijalankan secara lazy (saat GetActiveEncoder / StartRecording)
+	// agar startup jendela utama tetap instan (< 800 ms).
+	return &RecorderManager{
 		ffmpegPath: ffmpegPath,
 		scrcpyPath: scrcpyPath,
 		adbPath:    adbPath,
 	}
-	if ffmpegPath != "" {
-		enc := rm.DetectBestEncoder()
-		rm.cachedEnc = &enc
+}
+
+func (r *RecorderManager) UpdatePaths(ffmpegPath, scrcpyPath, adbPath string) {
+	r.mu.Lock()
+	if ffmpegPath != "" && ffmpegPath != r.ffmpegPath {
+		r.ffmpegPath = ffmpegPath
+		r.cachedEnc = nil
 	}
-	return rm
+	if scrcpyPath != "" {
+		r.scrcpyPath = scrcpyPath
+	}
+	if adbPath != "" {
+		r.adbPath = adbPath
+	}
+	r.mu.Unlock()
 }
 
 func isWaylandSession() bool {
@@ -162,7 +198,9 @@ func (r *RecorderManager) DetectBestEncoder() EncoderInfo {
 		return EncoderInfo{Codec: "libx264", Label: "Software (libx264 veryfast)", IsHardware: false}
 	}
 
-	out, err := exec.Command(r.ffmpegPath, "-hide_banner", "-encoders").Output()
+	encCmd := exec.Command(r.ffmpegPath, "-hide_banner", "-encoders")
+	sysbin.HideConsoleWindow(encCmd)
+	out, err := encCmd.Output()
 	if err != nil {
 		return EncoderInfo{Codec: "libx264", Label: "Software (libx264 veryfast)", IsHardware: false}
 	}
@@ -264,6 +302,7 @@ func (r *RecorderManager) probeEncoder(enc EncoderInfo) bool {
 	}
 
 	cmd := exec.CommandContext(ctx, r.ffmpegPath, args...)
+	sysbin.HideConsoleWindow(cmd)
 	return cmd.Run() == nil
 }
 
@@ -275,12 +314,23 @@ func (r *RecorderManager) Status() RecordingStatus {
 
 func (r *RecorderManager) StartRecording(mode RecordingMode, preset QualityPreset, mobileSerial string) (RecordingStatus, error) {
 	r.mu.Lock()
-	if r.status.Active {
+	if r.status.Active || r.starting {
 		st := r.status
 		r.mu.Unlock()
 		return st, fmt.Errorf("perekaman sedang berjalan")
 	}
+	r.starting = true
+	scSource := r.screencast
 	r.mu.Unlock()
+
+	clearStarting := true
+	defer func() {
+		if clearStarting {
+			r.mu.Lock()
+			r.starting = false
+			r.mu.Unlock()
+		}
+	}()
 
 	spec, ok := presetCatalog[preset]
 	if !ok {
@@ -297,7 +347,12 @@ func (r *RecorderManager) StartRecording(mode RecordingMode, preset QualityPrese
 	var cmd *exec.Cmd
 	var encLabel string
 	var portalSess *PortalScreenCastSession
+	var stdinPipe io.WriteCloser
+	var stderrBufPtr *bytes.Buffer
+	var stopPacerFn func()
+	var pacerDone chan struct{}
 	usedADB := false
+	usedSC := false
 
 	switch mode {
 	case RecordMobile:
@@ -335,7 +390,27 @@ func (r *RecorderManager) StartRecording(mode RecordingMode, preset QualityPrese
 	case RecordDesktop:
 		enc := r.DetectBestEncoder()
 
-		if isWaylandSession() {
+		// Gunakan CDP Page.startScreencast untuk sesi Chromium (termasuk di Linux Wayland)
+		// agar bebas dari ketergantungan wl-screenrec / gst-launch-1.0 / izin portal OS.
+		if scSource != nil && scSource.ActiveEngine() == "chromium" {
+			if r.ffmpegPath == "" {
+				cancel()
+				return RecordingStatus{}, fmt.Errorf("FFmpeg tidak ditemukan di sistem")
+			}
+			scCmd, scStdin, scStderr, scStopFn, scDone, err := r.startCDPScreencast(ctx, scSource, enc, spec, outFile)
+			if err != nil {
+				cancel()
+				return RecordingStatus{}, err
+			}
+			cmd = scCmd
+			stdinPipe = scStdin
+			stderrBufPtr = scStderr
+			stopPacerFn = scStopFn
+			pacerDone = scDone
+			usedSC = true
+			encLabel = "CDP Screencast • " + enc.Label
+		} else if isWaylandSession() {
+			// Metode fallback khusus Linux Wayland ketika sesi aktif bukan Chromium (misal Firefox/Zen Desktop)
 			ps, err := OpenWaylandScreenCast()
 			if err != nil {
 				cancel()
@@ -365,32 +440,45 @@ func (r *RecorderManager) StartRecording(mode RecordingMode, preset QualityPrese
 		return RecordingStatus{}, fmt.Errorf("mode perekaman tidak dikenal: %s", mode)
 	}
 
-	var stderrBuf bytes.Buffer
-	cmd.Stderr = &stderrBuf
+	if !usedSC {
+		sysbin.HideConsoleWindow(cmd)
+		var stderrBuf bytes.Buffer
+		cmd.Stderr = &stderrBuf
+		stderrBufPtr = &stderrBuf
 
-	stdinPipe, err := cmd.StdinPipe()
-	if err != nil {
-		if portalSess != nil {
-			portalSess.Close()
+		pipe, err := cmd.StdinPipe()
+		if err != nil {
+			if portalSess != nil {
+				portalSess.Close()
+			}
+			cancel()
+			return RecordingStatus{}, fmt.Errorf("gagal membuat stdin pipe: %w", err)
 		}
-		cancel()
-		return RecordingStatus{}, fmt.Errorf("gagal membuat stdin pipe: %w", err)
+		stdinPipe = pipe
+
+		if err := cmd.Start(); err != nil {
+			if portalSess != nil {
+				portalSess.Close()
+			}
+			cancel()
+			return RecordingStatus{}, fmt.Errorf("gagal memulai perekaman: %w", err)
+		}
 	}
 
-	if err := cmd.Start(); err != nil {
-		if portalSess != nil {
-			portalSess.Close()
-		}
-		cancel()
-		return RecordingStatus{}, fmt.Errorf("gagal memulai perekaman: %w", err)
-	}
+	procDone := make(chan struct{})
 
 	r.mu.Lock()
+	clearStarting = false
+	r.starting = false
 	r.cmd = cmd
+	r.procDone = procDone
 	r.stdin = stdinPipe
-	r.stderrBuf = &stderrBuf
+	r.stderrBuf = stderrBufPtr
 	r.cancel = cancel
 	r.portalSession = portalSess
+	r.usedScreencast = usedSC
+	r.stopPacerFn = stopPacerFn
+	r.pacerDone = pacerDone
 	r.usedADBPlain = usedADB
 	r.activeMobile = mobileSerial
 	r.status = RecordingStatus{
@@ -404,8 +492,17 @@ func (r *RecorderManager) StartRecording(mode RecordingMode, preset QualityPrese
 	st := r.status
 	r.mu.Unlock()
 
-	go func(c *exec.Cmd, ps *PortalScreenCastSession) {
+	go func(c *exec.Cmd, ps *PortalScreenCastSession, doneCh chan struct{}, isSC bool, stopFn func(), sc SrcStopper) {
 		_ = c.Wait()
+		close(doneCh)
+		if isSC {
+			if stopFn != nil {
+				stopFn()
+			}
+			if sc != nil {
+				_ = sc.StopScreencast()
+			}
+		}
 		if ps != nil {
 			ps.Close()
 		}
@@ -413,14 +510,144 @@ func (r *RecorderManager) StartRecording(mode RecordingMode, preset QualityPrese
 		if r.cmd == c {
 			r.status.Active = false
 			r.cmd = nil
+			r.procDone = nil
 			r.stdin = nil
 			r.cancel = nil
 			r.portalSession = nil
+			r.usedScreencast = false
+			r.stopPacerFn = nil
+			r.pacerDone = nil
 		}
 		r.mu.Unlock()
-	}(cmd, portalSess)
+	}(cmd, portalSess, procDone, usedSC, stopPacerFn, scSource)
 
 	return st, nil
+}
+
+type SrcStopper interface {
+	StopScreencast() error
+}
+
+func (r *RecorderManager) startCDPScreencast(
+	ctx context.Context,
+	scSource ScreencastSource,
+	enc EncoderInfo,
+	spec presetSpec,
+	outFile string,
+) (*exec.Cmd, io.WriteCloser, *bytes.Buffer, func(), chan struct{}, error) {
+	maxW, maxH, quality := 1920, 1080, 86
+	if spec.Height <= 720 {
+		maxW, maxH, quality = 1280, 720, 82
+	}
+
+	var frameMu sync.RWMutex
+	var latestFrame []byte
+	firstFrameCh := make(chan []byte, 1)
+	var gotFirst atomic.Bool
+
+	err := scSource.StartScreencast(protocol.ScreencastOptions{
+		Format:        "jpeg",
+		Quality:       quality,
+		MaxWidth:      maxW,
+		MaxHeight:     maxH,
+		EveryNthFrame: 1,
+	}, func(jpegData []byte) {
+		copied := make([]byte, len(jpegData))
+		copy(copied, jpegData)
+		frameMu.Lock()
+		latestFrame = copied
+		frameMu.Unlock()
+
+		if gotFirst.CompareAndSwap(false, true) {
+			firstFrameCh <- copied
+		}
+	})
+	if err != nil {
+		return nil, nil, nil, nil, nil, fmt.Errorf("gagal memulai CDP Page.startScreencast: %w", err)
+	}
+
+	var firstFrame []byte
+	select {
+	case firstFrame = <-firstFrameCh:
+	case <-time.After(3 * time.Second):
+		_ = scSource.StopScreencast()
+		return nil, nil, nil, nil, nil, fmt.Errorf("timeout menunggu frame pertama dari CDP Page.startScreencast")
+	case <-ctx.Done():
+		_ = scSource.StopScreencast()
+		return nil, nil, nil, nil, nil, ctx.Err()
+	}
+
+	outW, outH := maxW, maxH
+	if cfg, decErr := jpeg.DecodeConfig(bytes.NewReader(firstFrame)); decErr == nil && cfg.Width > 0 && cfg.Height > 0 {
+		outW, outH = cfg.Width, cfg.Height
+		if outH > spec.Height {
+			outW = int(math.Round(float64(outW) * float64(spec.Height) / float64(outH)))
+			outH = spec.Height
+		}
+	}
+	outW = max(2, (outW/2)*2)
+	outH = max(2, (outH/2)*2)
+
+	cmd := r.buildScreencastFFmpegCmd(ctx, enc, spec, outW, outH, outFile)
+	setProcessGroup(cmd)
+	sysbin.HideConsoleWindow(cmd)
+
+	var stderrBuf bytes.Buffer
+	cmd.Stderr = &stderrBuf
+
+	stdinPipe, err := cmd.StdinPipe()
+	if err != nil {
+		_ = scSource.StopScreencast()
+		return nil, nil, nil, nil, nil, fmt.Errorf("gagal membuat stdin pipe FFmpeg: %w", err)
+	}
+
+	if err := cmd.Start(); err != nil {
+		_ = scSource.StopScreencast()
+		return nil, nil, nil, nil, nil, fmt.Errorf("gagal menjalankan FFmpeg screencast: %w", err)
+	}
+
+	stopCh := make(chan struct{})
+	var stopOnce sync.Once
+	stopFn := func() {
+		stopOnce.Do(func() {
+			close(stopCh)
+		})
+	}
+	pacerDone := make(chan struct{})
+
+	go func() {
+		defer close(pacerDone)
+		fps := spec.FPS
+		if fps <= 0 {
+			fps = 30
+		}
+		ticker := time.NewTicker(time.Second / time.Duration(fps))
+		defer ticker.Stop()
+
+		if _, writeErr := stdinPipe.Write(firstFrame); writeErr != nil {
+			return
+		}
+
+		for {
+			select {
+			case <-stopCh:
+				return
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				frameMu.RLock()
+				frame := latestFrame
+				frameMu.RUnlock()
+				if len(frame) > 0 {
+					if _, writeErr := stdinPipe.Write(frame); writeErr != nil {
+						return
+					}
+				}
+			}
+		}
+	}()
+
+	return cmd, stdinPipe, &stderrBuf, stopFn, pacerDone, nil
 }
 
 func (r *RecorderManager) buildPipeWirePortalCmd(
@@ -512,9 +739,14 @@ func shellQuote(s string) string {
 func (r *RecorderManager) StopRecording() (string, error) {
 	r.mu.Lock()
 	cmd := r.cmd
+	procDone := r.procDone
 	stdin := r.stdin
 	cancel := r.cancel
 	portalSess := r.portalSession
+	scSource := r.screencast
+	usedSC := r.usedScreencast
+	stopPacerFn := r.stopPacerFn
+	pacerDone := r.pacerDone
 	outPath := r.status.OutputPath
 	usedADB := r.usedADBPlain
 	serial := r.activeMobile
@@ -522,43 +754,69 @@ func (r *RecorderManager) StopRecording() (string, error) {
 	active := r.status.Active
 	r.status.Active = false
 	r.cmd = nil
+	r.procDone = nil
 	r.stdin = nil
 	r.cancel = nil
 	r.portalSession = nil
+	r.usedScreencast = false
+	r.stopPacerFn = nil
+	r.pacerDone = nil
 	r.mu.Unlock()
 
 	if active && cmd != nil {
-		if stdin != nil {
-			_, _ = stdin.Write([]byte("q\n"))
-			_ = stdin.Close()
-		}
-		if cmd.Process != nil {
-			// Kirim SIGINT ke seluruh process group (gst-launch-1.0) agar cepat EOS tanpa menunggu 5 detik
-			killProcessGroup(cmd)
-			_ = cmd.Process.Signal(os.Interrupt)
-		}
-
-		// Tutup portal setelah 150ms agar gst-launch segera menerima EOF dan FFmpeg menulis moov atom
-		if portalSess != nil {
-			go func(ps *PortalScreenCastSession) {
-				time.Sleep(150 * time.Millisecond)
-				ps.Close()
-			}(portalSess)
-		}
-
-		done := make(chan struct{})
-		go func() {
-			_, _ = cmd.Process.Wait()
-			close(done)
-		}()
-
-		select {
-		case <-done:
-		case <-time.After(2500 * time.Millisecond):
-			if cancel != nil {
-				cancel()
+		if usedSC {
+			if stopPacerFn != nil {
+				stopPacerFn()
 			}
-			<-done
+			if pacerDone != nil {
+				<-pacerDone
+			}
+			if scSource != nil {
+				_ = scSource.StopScreencast()
+			}
+			if stdin != nil {
+				_ = stdin.Close()
+			}
+			if procDone != nil {
+				select {
+				case <-procDone:
+				case <-time.After(4 * time.Second):
+					killProcessGroup(cmd)
+					if cancel != nil {
+						cancel()
+					}
+					<-procDone
+				}
+			}
+		} else {
+			if stdin != nil {
+				_, _ = stdin.Write([]byte("q\n"))
+				_ = stdin.Close()
+			}
+			if cmd.Process != nil {
+				// Kirim SIGINT ke seluruh process group (gst-launch-1.0) agar cepat EOS tanpa menunggu 5 detik
+				killProcessGroup(cmd)
+				_ = cmd.Process.Signal(os.Interrupt)
+			}
+
+			// Tutup portal setelah 150ms agar gst-launch segera menerima EOF dan FFmpeg menulis moov atom
+			if portalSess != nil {
+				go func(ps *PortalScreenCastSession) {
+					time.Sleep(150 * time.Millisecond)
+					ps.Close()
+				}(portalSess)
+			}
+
+			if procDone != nil {
+				select {
+				case <-procDone:
+				case <-time.After(2500 * time.Millisecond):
+					if cancel != nil {
+						cancel()
+					}
+					<-procDone
+				}
+			}
 		}
 	} else if portalSess != nil {
 		portalSess.Close()
@@ -566,10 +824,16 @@ func (r *RecorderManager) StopRecording() (string, error) {
 
 	if usedADB && r.adbPath != "" && serial != "" {
 		rawPull := outPath + ".raw.mp4"
-		_ = exec.Command(r.adbPath, "-s", serial, "pull", "/sdcard/tracesnap_tmp.mp4", rawPull).Run()
-		_ = exec.Command(r.adbPath, "-s", serial, "shell", "rm", "-f", "/sdcard/tracesnap_tmp.mp4").Run()
+		pullCmd := exec.Command(r.adbPath, "-s", serial, "pull", "/sdcard/tracesnap_tmp.mp4", rawPull)
+		sysbin.HideConsoleWindow(pullCmd)
+		_ = pullCmd.Run()
+		rmCmd := exec.Command(r.adbPath, "-s", serial, "shell", "rm", "-f", "/sdcard/tracesnap_tmp.mp4")
+		sysbin.HideConsoleWindow(rmCmd)
+		_ = rmCmd.Run()
 		if r.ffmpegPath != "" {
-			_ = exec.Command(r.ffmpegPath, "-y", "-i", rawPull, "-c:v", "copy", "-movflags", "+faststart", outPath).Run()
+			remuxCmd := exec.Command(r.ffmpegPath, "-y", "-i", rawPull, "-c:v", "copy", "-movflags", "+faststart", outPath)
+			sysbin.HideConsoleWindow(remuxCmd)
+			_ = remuxCmd.Run()
 			_ = os.Remove(rawPull)
 		} else {
 			_ = os.Rename(rawPull, outPath)
@@ -602,6 +866,7 @@ func (r *RecorderManager) PrepareVideoPreview(videoPath string) (VideoPreviewInf
 	}
 
 	probeCmd := exec.Command(r.ffmpegPath, "-hide_banner", "-i", videoPath)
+	sysbin.HideConsoleWindow(probeCmd)
 	var probeOut bytes.Buffer
 	probeCmd.Stderr = &probeOut
 	_ = probeCmd.Run()
@@ -678,6 +943,7 @@ func (r *RecorderManager) handleMJPEGStream(w http.ResponseWriter, req *http.Req
 		"-vcodec", "mjpeg",
 		"pipe:1",
 	)
+	sysbin.HideConsoleWindow(cmd)
 
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
@@ -767,6 +1033,7 @@ func (r *RecorderManager) handleSingleFrame(w http.ResponseWriter, req *http.Req
 		"-vcodec", "mjpeg",
 		"pipe:1",
 	)
+	sysbin.HideConsoleWindow(cmd)
 	jpegBytes, err := cmd.Output()
 
 	// Jika atSec tepat di EOF sehingga 0 frame terbaca, ambil frame terakhir (-sseof -0.1)
@@ -782,6 +1049,7 @@ func (r *RecorderManager) handleSingleFrame(w http.ResponseWriter, req *http.Req
 			"-vcodec", "mjpeg",
 			"pipe:1",
 		)
+		sysbin.HideConsoleWindow(fallbackCmd)
 		jpegBytes, err = fallbackCmd.Output()
 		if err != nil || len(jpegBytes) == 0 {
 			http.Error(w, "frame error", http.StatusInternalServerError)
@@ -804,6 +1072,7 @@ func (r *RecorderManager) ExtractVideoPreview(videoPath string) (VideoPreviewDat
 	}
 
 	probeCmd := exec.Command(r.ffmpegPath, "-hide_banner", "-i", videoPath)
+	sysbin.HideConsoleWindow(probeCmd)
 	var probeOut bytes.Buffer
 	probeCmd.Stderr = &probeOut
 	_ = probeCmd.Run()
@@ -997,6 +1266,124 @@ func (r *RecorderManager) buildDesktopFFmpegCmd(ctx context.Context, enc Encoder
 			"-c:v", "libx264",
 			"-preset", "veryfast",
 			"-tune", "zerolatency",
+			"-crf", spec.CRF,
+			"-maxrate", spec.MaxRate,
+			"-bufsize", spec.BufSize,
+			"-g", gopStr,
+			"-movflags", "+faststart",
+			outFile,
+		)
+	}
+
+	return exec.CommandContext(ctx, r.ffmpegPath, args...)
+}
+
+func (r *RecorderManager) buildScreencastFFmpegCmd(ctx context.Context, enc EncoderInfo, spec presetSpec, outW, outH int, outFile string) *exec.Cmd {
+	fpsStr := fmt.Sprintf("%d", spec.FPS)
+	gopStr := fmt.Sprintf("%d", spec.FPS*2)
+
+	inputArgs := []string{
+		"-hide_banner", "-loglevel", "error",
+		"-f", "image2pipe",
+		"-vcodec", "mjpeg",
+		"-framerate", fpsStr,
+		"-i", "pipe:0",
+	}
+
+	scalePad := fmt.Sprintf(
+		"scale=%d:%d:force_original_aspect_ratio=decrease:flags=lanczos,pad=%d:%d:(ow-iw)/2:(oh-ih)/2",
+		outW, outH, outW, outH,
+	)
+
+	args := []string{"-y"}
+
+	switch enc.Codec {
+	case "h264_vaapi":
+		args = append(args,
+			"-init_hw_device", "vaapi=va:"+enc.VAAPIDevice,
+			"-filter_hw_device", "va",
+		)
+		args = append(args, inputArgs...)
+		args = append(args,
+			"-vf", scalePad+",format=nv12,hwupload",
+			"-c:v", "h264_vaapi",
+			"-b:v", spec.Bitrate,
+			"-maxrate", spec.MaxRate,
+			"-bufsize", spec.BufSize,
+			"-g", gopStr,
+			"-movflags", "+faststart",
+			outFile,
+		)
+
+	case "h264_nvenc":
+		args = append(args, inputArgs...)
+		args = append(args,
+			"-vf", scalePad+",format=yuv420p",
+			"-c:v", "h264_nvenc",
+			"-preset", "p4",
+			"-rc", "vbr",
+			"-cq", spec.CRF,
+			"-b:v", spec.Bitrate,
+			"-maxrate", spec.MaxRate,
+			"-bufsize", spec.BufSize,
+			"-g", gopStr,
+			"-movflags", "+faststart",
+			outFile,
+		)
+
+	case "h264_qsv":
+		args = append(args,
+			"-init_hw_device", "qsv=hw",
+			"-filter_hw_device", "hw",
+		)
+		args = append(args, inputArgs...)
+		args = append(args,
+			"-vf", scalePad+",format=nv12",
+			"-c:v", "h264_qsv",
+			"-preset", "veryfast",
+			"-global_quality", spec.CRF,
+			"-b:v", spec.Bitrate,
+			"-maxrate", spec.MaxRate,
+			"-bufsize", spec.BufSize,
+			"-g", gopStr,
+			"-movflags", "+faststart",
+			outFile,
+		)
+
+	case "h264_amf":
+		args = append(args, inputArgs...)
+		args = append(args,
+			"-vf", scalePad+",format=yuv420p",
+			"-c:v", "h264_amf",
+			"-quality", "speed",
+			"-rc", "vbr_latency",
+			"-b:v", spec.Bitrate,
+			"-maxrate", spec.MaxRate,
+			"-bufsize", spec.BufSize,
+			"-g", gopStr,
+			"-movflags", "+faststart",
+			outFile,
+		)
+
+	case "h264_videotoolbox":
+		args = append(args, inputArgs...)
+		args = append(args,
+			"-vf", scalePad+",format=yuv420p",
+			"-c:v", "h264_videotoolbox",
+			"-b:v", spec.Bitrate,
+			"-maxrate", spec.MaxRate,
+			"-bufsize", spec.BufSize,
+			"-g", gopStr,
+			"-movflags", "+faststart",
+			outFile,
+		)
+
+	default:
+		args = append(args, inputArgs...)
+		args = append(args,
+			"-vf", scalePad+",format=yuv420p",
+			"-c:v", "libx264",
+			"-preset", "veryfast",
 			"-crf", spec.CRF,
 			"-maxrate", spec.MaxRate,
 			"-bufsize", spec.BufSize,

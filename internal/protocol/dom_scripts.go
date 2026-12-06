@@ -85,14 +85,31 @@ func BuildStartPickerScript() string {
 			badge.style.top = (rect.top > 26 ? rect.top - 24 : rect.bottom + 4) + 'px';
 		};
 
-		const cleanup = () => {
+		const readText = (node) => ('innerText' in node ? (node.innerText || '') : (node.textContent || ''));
+
+		const cleanup = (keepClickShield = false) => {
 			document.removeEventListener('pointermove', onMove, true);
 			document.removeEventListener('pointerdown', onPick, true);
-			document.removeEventListener('click', blockClick, true);
 			document.removeEventListener('keydown', onKey, true);
 			box.remove();
 			badge.remove();
 			delete window.__traceSnapCleanupPicker;
+			if (keepClickShield) {
+				const swallow = (ev) => {
+					ev.preventDefault();
+					ev.stopPropagation();
+					ev.stopImmediatePropagation();
+				};
+				document.addEventListener('pointerup', swallow, true);
+				document.addEventListener('mouseup', swallow, true);
+				setTimeout(() => {
+					document.removeEventListener('pointerup', swallow, true);
+					document.removeEventListener('mouseup', swallow, true);
+					document.removeEventListener('click', blockClick, true);
+				}, 320);
+			} else {
+				document.removeEventListener('click', blockClick, true);
+			}
 		};
 
 		const blockClick = (e) => {
@@ -114,7 +131,7 @@ func BuildStartPickerScript() string {
 			e.stopImmediatePropagation();
 
 			const el = hoveredEl || document.elementFromPoint(e.clientX, e.clientY);
-			cleanup();
+			cleanup(true);
 			if (!el) {
 				window.__traceSnapPickedPayload = JSON.stringify({ error: 'elemen tidak ditemukan' });
 				return;
@@ -128,7 +145,7 @@ func BuildStartPickerScript() string {
 
 			window.__traceSnapPickedPayload = JSON.stringify({
 				tagName: el.tagName.toLowerCase(),
-				innerText: el.innerText || '',
+				innerText: readText(el),
 				outerHtml: el.outerHTML || '',
 				attributes: attrs
 			});
@@ -175,13 +192,24 @@ func BuildMutateElementScript(action, key, value string) string {
 		} else if (action === 'remove_attr') {
 			el.removeAttribute(key);
 		} else if (action === 'set_text') {
-			el.innerText = val;
+			if ('innerText' in el) {
+				el.innerText = val;
+			} else {
+				el.textContent = val;
+			}
 		} else if (action === 'set_html') {
+			if (el === document.documentElement) {
+				return JSON.stringify({ error: 'tidak dapat mengganti outerHTML elemen root <html>' });
+			}
 			const parent = el.parentElement;
-			const idx = parent ? Array.from(parent.children).indexOf(el) : -1;
-			el.outerHTML = val;
-			if (parent && idx >= 0 && parent.children[idx]) {
-				window.__traceSnapActiveEl = parent.children[idx];
+			if (parent) {
+				const tpl = document.createElement('template');
+				tpl.innerHTML = val.trim();
+				const firstEl = tpl.content.firstElementChild;
+				if (firstEl) {
+					el.replaceWith(tpl.content);
+					window.__traceSnapActiveEl = firstEl;
+				}
 			}
 		}
 
@@ -193,7 +221,7 @@ func BuildMutateElementScript(action, key, value string) string {
 
 		return JSON.stringify({
 			tagName: cur.tagName.toLowerCase(),
-			innerText: cur.innerText || '',
+			innerText: 'innerText' in cur ? (cur.innerText || '') : (cur.textContent || ''),
 			outerHtml: cur.outerHTML || '',
 			attributes: attrs
 		});

@@ -261,6 +261,14 @@ func (c *Client) CaptureScreenshot() (string, error) {
 	return "", fmt.Errorf("screenshot langsung via RDP Firefox Beta akan menggunakan window capture di Fase 4")
 }
 
+func (c *Client) StartScreencast(opts protocol.ScreencastOptions, onFrame func(jpegData []byte)) error {
+	return fmt.Errorf("Firefox/Gecko RDP tidak mendukung CDP Page.startScreencast")
+}
+
+func (c *Client) StopScreencast() error {
+	return nil
+}
+
 func (c *Client) GetMetadata() (protocol.ViewportMetrics, error) {
 	rawVal, err := c.evalJS(`JSON.stringify({width: window.innerWidth, height: window.innerHeight, devicePixelRatio: window.devicePixelRatio, userAgent: navigator.userAgent, origin: location.origin})`)
 	if err != nil {

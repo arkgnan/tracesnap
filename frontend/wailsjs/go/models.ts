@@ -144,6 +144,7 @@ export namespace config {
 	    id: string;
 	    name: string;
 	    path: string;
+	    engine: string;
 	
 	    static createFrom(source: any = {}) {
 	        return new CustomBrowserEntry(source);
@@ -154,6 +155,7 @@ export namespace config {
 	        this.id = source["id"];
 	        this.name = source["name"];
 	        this.path = source["path"];
+	        this.engine = source["engine"];
 	    }
 	}
 	export class AppConfig {

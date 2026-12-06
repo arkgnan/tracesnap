@@ -57,15 +57,19 @@ func (f *Forwarder) ScanLocalDevPorts() []int {
 
 // ForwardPort meneruskan port lokal standar (misal localhost:8000) ke perangkat Android
 func (f *Forwarder) ForwardPort(serial string, port int, targetBrowser string) (TunnelInfo, error) {
-	if err := f.client.ReversePort(serial, port, port); err != nil {
+	activeSerial, err := f.client.EnsureConnected(serial)
+	if err != nil {
+		return TunnelInfo{}, err
+	}
+	if err := f.client.ReversePort(activeSerial, port, port); err != nil {
 		return TunnelInfo{}, fmt.Errorf("gagal reverse port %d: %w", port, err)
 	}
 
 	mobileURL := fmt.Sprintf("http://localhost:%d", port)
-	id := fmt.Sprintf("%s-port-%d", serial, port)
+	id := fmt.Sprintf("%s-port-%d", activeSerial, port)
 	info := TunnelInfo{
 		ID:         id,
-		Serial:     serial,
+		Serial:     activeSerial,
 		TargetURL:  mobileURL,
 		MobileURL:  mobileURL,
 		LocalPort:  port,
@@ -76,7 +80,7 @@ func (f *Forwarder) ForwardPort(serial string, port int, targetBrowser string) (
 	f.tunnels[id] = &activeTunnel{info: info}
 	f.mu.Unlock()
 
-	f.openURLOnDevice(serial, mobileURL, targetBrowser)
+	f.openURLOnDevice(activeSerial, mobileURL, targetBrowser)
 	return info, nil
 }
 
@@ -137,15 +141,21 @@ func (f *Forwarder) ForwardDomain(serial, rawTargetURL string, targetBrowser str
 		_ = srv.Serve(listener)
 	}()
 
-	if err := f.client.ReversePort(serial, localPort, localPort); err != nil {
+	activeSerial, err := f.client.EnsureConnected(serial)
+	if err != nil {
+		_ = srv.Close()
+		return TunnelInfo{}, err
+	}
+
+	if err := f.client.ReversePort(activeSerial, localPort, localPort); err != nil {
 		_ = srv.Close()
 		return TunnelInfo{}, fmt.Errorf("gagal adb reverse untuk domain bridge: %w", err)
 	}
 
-	id := fmt.Sprintf("%s-domain-%d", serial, localPort)
+	id := fmt.Sprintf("%s-domain-%d", activeSerial, localPort)
 	info := TunnelInfo{
 		ID:         id,
-		Serial:     serial,
+		Serial:     activeSerial,
 		TargetURL:  rawTargetURL,
 		MobileURL:  mobileURL,
 		LocalPort:  localPort,
@@ -156,7 +166,7 @@ func (f *Forwarder) ForwardDomain(serial, rawTargetURL string, targetBrowser str
 	f.tunnels[id] = &activeTunnel{info: info, server: srv}
 	f.mu.Unlock()
 
-	f.openURLOnDevice(serial, mobileURL, targetBrowser)
+	f.openURLOnDevice(activeSerial, mobileURL, targetBrowser)
 	return info, nil
 }
 
@@ -187,7 +197,7 @@ func (f *Forwarder) StopTunnel(id string) error {
 		defer cancel()
 		_ = t.server.Shutdown(ctx)
 	}
-	_, _ = f.client.HostCommand(fmt.Sprintf("host-serial:%s:killforward:tcp:%d", t.info.Serial, t.info.LocalPort))
+	f.client.RemoveReversePort(t.info.Serial, t.info.LocalPort)
 	return nil
 }
 
