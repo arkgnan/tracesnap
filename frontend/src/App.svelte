@@ -146,9 +146,30 @@
   let pairingSession = $state<adb.PairingSession | null>(null);
   let pairingStatus = $state<string>("");
 
-  // Real-Time Telemetry (Buffer up to 5000 for Virtualized Scrolling)
-  let networkErrors = $state<NetworkError[]>([]);
-  let consoleLogs = $state<ConsoleEntry[]>([]);
+  // Real-Time Telemetry (Buffer up to 5000 for Virtualized Scrolling, raw unproxied arrays)
+  let networkErrors = $state.raw<NetworkError[]>([]);
+  let consoleLogs = $state.raw<ConsoleEntry[]>([]);
+  let telemetrySeq = 0;
+  let pendingConsole: ConsoleEntry[] = [];
+  let pendingNetErr: NetworkError[] = [];
+  let telemetryRafId: number | null = null;
+
+  function scheduleTelemetryFlush() {
+    if (telemetryRafId !== null) return;
+    telemetryRafId = requestAnimationFrame(() => {
+      telemetryRafId = null;
+      if (pendingConsole.length > 0) {
+        const batch = pendingConsole.reverse();
+        pendingConsole = [];
+        consoleLogs = [...batch, ...consoleLogs].slice(0, 5000);
+      }
+      if (pendingNetErr.length > 0) {
+        const batch = pendingNetErr.reverse();
+        pendingNetErr = [];
+        networkErrors = [...batch, ...networkErrors].slice(0, 5000);
+      }
+    });
+  }
 
   // Screenshot & Preview Modal
   let capturing = $state(false);
@@ -425,6 +446,8 @@
   }
 
   function resetTelemetry() {
+    pendingConsole = [];
+    pendingNetErr = [];
     networkErrors = [];
     consoleLogs = [];
     metadata = null;
@@ -845,9 +868,33 @@
     }
   }
 
+  const SENSITIVE_HEADER_KEYS = new Set([
+    "authorization",
+    "proxy-authorization",
+    "cookie",
+    "set-cookie",
+    "x-api-key",
+  ]);
+
+  function redactHeaders(
+    headers?: Record<string, string>,
+  ): Record<string, string> | undefined {
+    if (!headers) return undefined;
+    const out: Record<string, string> = {};
+    for (const [k, v] of Object.entries(headers)) {
+      out[k] = SENSITIVE_HEADER_KEYS.has(k.toLowerCase()) ? "[REDACTED]" : v;
+    }
+    return out;
+  }
+
   async function handleExportLogs() {
     errorMessage = "";
     try {
+      const sanitizedNetErrors = networkErrors.map((err) => ({
+        ...err,
+        requestHeaders: redactHeaders(err.requestHeaders),
+        responseHeaders: redactHeaders(err.responseHeaders),
+      }));
       const payload = JSON.stringify(
         {
           exportedAt: new Date().toISOString(),
@@ -858,7 +905,7 @@
             networkProfile,
           },
           domDiff,
-          networkErrors,
+          networkErrors: sanitizedNetErrors,
           consoleLogs,
         },
         null,
@@ -881,13 +928,21 @@
     refreshAll(true);
 
     const offConsole = EventsOn("telemetry:console", (entry: ConsoleEntry) => {
-      consoleLogs = [entry, ...consoleLogs].slice(0, 5000);
+      pendingConsole.push({
+        ...entry,
+        id: `${entry.id || "con"}-${++telemetrySeq}`,
+      });
+      scheduleTelemetryFlush();
     });
 
     const offNetErr = EventsOn(
       "telemetry:network_error",
       (netErr: NetworkError) => {
-        networkErrors = [netErr, ...networkErrors].slice(0, 5000);
+        pendingNetErr.push({
+          ...netErr,
+          id: `${netErr.id || "net"}-${++telemetrySeq}`,
+        });
+        scheduleTelemetryFlush();
       },
     );
 
@@ -948,9 +1003,20 @@
       },
     );
 
+    const offRecStopped = EventsOn("recording:stopped", (reason: string) => {
+      if (recordingTimer) {
+        clearInterval(recordingTimer);
+        recordingTimer = null;
+      }
+      isRecording = false;
+      isStopping = false;
+      errorMessage = reason || "Screen recording stopped unexpectedly.";
+    });
+
     return () => {
       stopPreviewClock();
       if (recordingTimer) clearInterval(recordingTimer);
+      if (telemetryRafId !== null) cancelAnimationFrame(telemetryRafId);
       offConsole();
       offNetErr();
       offMeta();
@@ -961,6 +1027,7 @@
       offDomPicked();
       offDomPickerErr();
       offSysbinProgress();
+      offRecStopped();
     };
   });
 </script>
@@ -1457,8 +1524,13 @@
         }
       }}
       onCancelDOMPicker={async () => {
-        await CancelDOMPicker();
-        isPickingElement = false;
+        try {
+          await CancelDOMPicker();
+        } catch (err: any) {
+          errorMessage = String(err);
+        } finally {
+          isPickingElement = false;
+        }
       }}
       onResetDOMElement={async () => {
         errorMessage = "";
@@ -1473,30 +1545,52 @@
         }
       }}
       onUpdateDOMText={async (text) => {
-        const res = await UpdateDOMText(text);
-        pickedElement = res;
-        editOuterHTML = res.outerHtml;
-        domDiff = await GetDOMDiff();
+        errorMessage = "";
+        try {
+          const res = await UpdateDOMText(text);
+          pickedElement = res;
+          editOuterHTML = res.outerHtml;
+          domDiff = await GetDOMDiff();
+        } catch (err: any) {
+          errorMessage = String(err);
+        }
       }}
       onUpdateDOMAttribute={async (key, val) => {
-        const res = await UpdateDOMAttribute(key, val);
-        pickedElement = res;
-        editOuterHTML = res.outerHtml;
-        domDiff = await GetDOMDiff();
+        errorMessage = "";
+        try {
+          const res = await UpdateDOMAttribute(key, val);
+          pickedElement = res;
+          editOuterHTML = res.outerHtml;
+          domDiff = await GetDOMDiff();
+        } catch (err: any) {
+          errorMessage = String(err);
+        }
       }}
       onRemoveDOMAttribute={async (key) => {
-        const res = await RemoveDOMAttribute(key);
-        pickedElement = res;
-        editOuterHTML = res.outerHtml;
-        domDiff = await GetDOMDiff();
+        errorMessage = "";
+        try {
+          const res = await RemoveDOMAttribute(key);
+          pickedElement = res;
+          editOuterHTML = res.outerHtml;
+          domDiff = await GetDOMDiff();
+        } catch (err: any) {
+          errorMessage = String(err);
+        }
       }}
       onUpdateDOMHTML={async (html) => {
-        const res = await UpdateDOMHTML(html);
-        pickedElement = res;
-        editInnerText = res.innerText;
-        domDiff = await GetDOMDiff();
+        errorMessage = "";
+        try {
+          const res = await UpdateDOMHTML(html);
+          pickedElement = res;
+          editInnerText = res.innerText;
+          domDiff = await GetDOMDiff();
+        } catch (err: any) {
+          errorMessage = String(err);
+        }
       }}
       onClearTelemetry={() => {
+        pendingConsole = [];
+        pendingNetErr = [];
         networkErrors = [];
         consoleLogs = [];
       }}
@@ -1636,7 +1730,11 @@
               <div class="text-rose-300 font-mono">{replayResult.error}</div>
             {:else}
               <pre
-                class="max-h-40 overflow-auto bg-slate-900 p-2 rounded text-[11px] font-mono text-slate-200">{replayResult.body}</pre>
+                class="max-h-40 overflow-auto bg-slate-900 p-2 rounded text-[11px] font-mono text-slate-200">{replayResult
+                  .body.length > 100_000
+                  ? replayResult.body.slice(0, 100_000) +
+                    `\n\n… [truncated in UI preview — ${replayResult.body.length} chars total]`
+                  : replayResult.body}</pre>
             {/if}
           </div>
         {/if}

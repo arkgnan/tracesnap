@@ -53,7 +53,7 @@ func NewApp() *App {
 	rec := media.NewRecorderManager(env.FFmpeg.Path, env.Scrcpy.Path, env.ADB.Path)
 	rec.SetScreencastSource(sm)
 
-	return &App{
+	app := &App{
 		adbClient: adbCli,
 		forwarder: adb.NewForwarder(adbCli),
 		wireless:  adb.NewWirelessManager(env.ADB.Path),
@@ -63,6 +63,12 @@ func NewApp() *App {
 		recorder:  rec,
 		cfgStore:  cfgStore,
 	}
+	rec.SetUnexpectedStopHandler(func(reason string) {
+		if app.ctx != nil {
+			wailsRuntime.EventsEmit(app.ctx, "recording:stopped", reason)
+		}
+	})
+	return app
 }
 
 func (a *App) managedBinDir() string {
@@ -89,6 +95,9 @@ func (a *App) startup(ctx context.Context) {
 
 func (a *App) shutdown(ctx context.Context) {
 	_ = a.session.Disconnect()
+	if a.forwarder != nil {
+		a.forwarder.StopAll()
+	}
 	a.launcher.Stop()
 	a.scrcpy.StopAll()
 	a.wireless.StopPairing()

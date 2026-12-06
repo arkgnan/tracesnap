@@ -40,16 +40,32 @@ func NewForwarder(client *Client) *Forwarder {
 	}
 }
 
-// ScanLocalDevPorts mendeteksi port dev server yang sedang aktif di laptop
+// ScanLocalDevPorts mendeteksi port dev server yang sedang aktif di laptop (IPv4 127.0.0.1 & IPv6 ::1 secara paralel)
 func (f *Forwarder) ScanLocalDevPorts() []int {
 	candidates := []int{8000, 5173, 3000, 8080, 4200, 8888, 9000}
-	active := make([]int, 0)
+	alive := make([]bool, len(candidates))
+	var wg sync.WaitGroup
 
-	for _, port := range candidates {
-		conn, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", port), 120*time.Millisecond)
-		if err == nil {
-			_ = conn.Close()
-			active = append(active, port)
+	for i, port := range candidates {
+		wg.Add(1)
+		go func(idx, p int) {
+			defer wg.Done()
+			for _, host := range []string{"127.0.0.1", "[::1]"} {
+				conn, err := net.DialTimeout("tcp", fmt.Sprintf("%s:%d", host, p), 120*time.Millisecond)
+				if err == nil {
+					_ = conn.Close()
+					alive[idx] = true
+					return
+				}
+			}
+		}(i, port)
+	}
+	wg.Wait()
+
+	active := make([]int, 0, len(candidates))
+	for i, ok := range alive {
+		if ok {
+			active = append(active, candidates[i])
 		}
 	}
 	return active
@@ -199,6 +215,19 @@ func (f *Forwarder) StopTunnel(id string) error {
 	}
 	f.client.RemoveReversePort(t.info.Serial, t.info.LocalPort)
 	return nil
+}
+
+func (f *Forwarder) StopAll() {
+	f.mu.Lock()
+	ids := make([]string, 0, len(f.tunnels))
+	for id := range f.tunnels {
+		ids = append(ids, id)
+	}
+	f.mu.Unlock()
+
+	for _, id := range ids {
+		_ = f.StopTunnel(id)
+	}
 }
 
 func (f *Forwarder) openURLOnDevice(serial, targetURL, targetBrowser string) {

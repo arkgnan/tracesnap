@@ -102,16 +102,21 @@ func (c *Client) ListDevices() ([]MobileDevice, error) {
 
 		hwSerial := extractMDNSHardwareSerial(transportID)
 		if dev.State == "device" {
-			if rawSerial, err := c.Shell(dev.Serial, "getprop ro.serialno"); err == nil {
-				if trimmed := strings.TrimSpace(rawSerial); trimmed != "" {
-					hwSerial = trimmed
+			// Ambil seluruh properti perangkat dalam 1 koneksi shell untuk memangkas latensi ADB 3x lipat
+			if propOut, pErr := c.shellDirect(dev.Serial, `getprop ro.serialno; echo "__TS__"; getprop ro.product.model; echo "__TS__"; getprop ro.build.version.release`); pErr == nil {
+				parts := strings.Split(propOut, "__TS__")
+				if len(parts) >= 1 {
+					if s := strings.TrimSpace(parts[0]); s != "" {
+						hwSerial = s
+					}
+				}
+				if len(parts) >= 2 {
+					dev.Model = strings.TrimSpace(parts[1])
+				}
+				if len(parts) >= 3 {
+					dev.AndroidVersion = strings.TrimSpace(parts[2])
 				}
 			}
-
-			model, _ := c.Shell(dev.Serial, "getprop ro.product.model")
-			androidVer, _ := c.Shell(dev.Serial, "getprop ro.build.version.release")
-			dev.Model = strings.TrimSpace(model)
-			dev.AndroidVersion = strings.TrimSpace(androidVer)
 			dev.Tabs = c.discoverTabs(dev.Serial)
 		}
 

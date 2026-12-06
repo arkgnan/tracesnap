@@ -55,33 +55,44 @@
         onExportLogs,
     }: Props = $props();
 
+    const timeFormatter = new Intl.DateTimeFormat("en-US", {
+        hour12: false,
+        hour: "2-digit",
+        minute: "2-digit",
+        second: "2-digit",
+    });
+
     let activeTab = $state<"network" | "console" | "dom" | "session">(
         "network",
     );
     let consoleFilter = $state<"all" | "error" | "warning">("all");
     let searchQuery = $state<string>("");
+    let normalizedQuery = $derived(searchQuery.trim().toLowerCase());
 
     let filteredNetwork = $derived(
-        searchQuery.trim() === ""
+        normalizedQuery === ""
             ? networkErrors
             : networkErrors.filter((n) =>
-                  n.url.toLowerCase().includes(searchQuery.toLowerCase()),
+                  n.url.toLowerCase().includes(normalizedQuery),
               ),
     );
 
-    let filteredConsole = $derived(
-        consoleLogs.filter((c) => {
+    let filteredConsole = $derived.by(() => {
+        if (consoleFilter === "all" && normalizedQuery === "") {
+            return consoleLogs;
+        }
+        return consoleLogs.filter((c) => {
             const matchLevel =
                 consoleFilter === "all" || c.level === consoleFilter;
             const matchText =
-                searchQuery.trim() === "" ||
-                c.message.toLowerCase().includes(searchQuery.toLowerCase());
+                normalizedQuery === "" ||
+                c.message.toLowerCase().includes(normalizedQuery);
             return matchLevel && matchText;
-        }),
-    );
+        });
+    });
 
     function formatTime(ts: number): string {
-        return new Date(ts).toLocaleTimeString("en-US", { hour12: false });
+        return timeFormatter.format(ts);
     }
 </script>
 
@@ -184,6 +195,7 @@
                     items={filteredNetwork}
                     itemHeight={42}
                     maxHeightClass="flex-1 min-h-[210px] max-h-[340px]"
+                    getKey={(err, idx) => err.id || idx}
                 >
                     {#snippet row(err)}
                         <div
@@ -196,8 +208,13 @@
                                     {err.method}
                                     {err.status || "ERR"}
                                 </span>
-                                <span class="truncate text-slate-200">
-                                    {err.url}
+                                <span
+                                    class="truncate text-slate-200"
+                                    title={err.url}
+                                >
+                                    {err.url.length > 300
+                                        ? err.url.slice(0, 300) + "…"
+                                        : err.url}
                                 </span>
                             </div>
                             <div class="flex items-center gap-2 shrink-0">
@@ -225,6 +242,7 @@
                     items={filteredConsole}
                     itemHeight={38}
                     maxHeightClass="flex-1 min-h-[210px] max-h-[340px]"
+                    getKey={(item, idx) => item.id || idx}
                 >
                     {#snippet row(item)}
                         <div
@@ -235,10 +253,28 @@
                                   ? 'bg-amber-950/30 border-amber-900/50 text-amber-200'
                                   : 'bg-slate-950/70 border-slate-800/80 text-slate-300'}"
                         >
-                            <span class="truncate">{item.message}</span>
-                            <span class="text-[10px] text-slate-500 shrink-0">
-                                {formatTime(item.timestamp)}
+                            <span class="truncate" title={item.message}>
+                                {item.message.length > 500
+                                    ? item.message.slice(0, 500) + "…"
+                                    : item.message}
                             </span>
+                            <div class="flex items-center gap-2 shrink-0">
+                                {#if item.source}
+                                    <span
+                                        class="text-[10px] text-slate-500 truncate max-w-[160px]"
+                                        title="{item.source}{item.line
+                                            ? `:${item.line}`
+                                            : ''}"
+                                    >
+                                        {item.source.split("/").pop()}{item.line
+                                            ? `:${item.line}`
+                                            : ""}
+                                    </span>
+                                {/if}
+                                <span class="text-[10px] text-slate-500">
+                                    {formatTime(item.timestamp)}
+                                </span>
+                            </div>
                         </div>
                     {/snippet}
                 </VirtualList>
@@ -315,7 +351,7 @@
                                 Attributes
                             </span>
                             <div class="flex flex-col gap-1.5">
-                                {#each Object.entries(pickedElement.attributes ?? {}) as [attrKey, attrVal]}
+                                {#each Object.entries(pickedElement.attributes ?? {}) as [attrKey, attrVal] (attrKey)}
                                     <div class="flex items-center gap-1.5">
                                         <span
                                             class="w-28 truncate font-mono text-xs text-sky-300 bg-slate-900 px-2 py-1 rounded border border-slate-800"

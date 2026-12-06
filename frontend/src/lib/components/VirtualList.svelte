@@ -6,6 +6,7 @@
         itemHeight?: number;
         overscan?: number;
         maxHeightClass?: string;
+        getKey?: (item: T, index: number) => string | number;
         row: Snippet<[T, number]>;
     }
 
@@ -14,6 +15,7 @@
         itemHeight = 40,
         overscan = 6,
         maxHeightClass = "h-64",
+        getKey,
         row,
     }: Props = $props();
 
@@ -65,7 +67,7 @@
             style="transform: translateY({offsetY}px); position: absolute; top: 0; left: 0; right: 0;"
             class="flex flex-col gap-1"
         >
-            {#each visibleSlice as item, idx (startIndex + idx)}
+            {#each visibleSlice as item, idx (getKey ? getKey(item, startIndex + idx) : startIndex + idx)}
                 {@render row(item, startIndex + idx)}
             {/each}
         </div>

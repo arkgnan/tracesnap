@@ -29,6 +29,7 @@ type AdapterFactory func() Adapter
 
 type SessionManager struct {
 	mu        sync.Mutex
+	gen       uint64
 	active    Adapter
 	target    *TargetInfo
 	factories map[string]AdapterFactory
@@ -48,52 +49,85 @@ func (m *SessionManager) RegisterEngine(engine string, factory AdapterFactory) {
 
 func (m *SessionManager) Connect(target TargetInfo, handlers EventHandlers) error {
 	m.mu.Lock()
-	if m.active != nil {
-		_ = m.active.Close()
-		m.active = nil
-		m.target = nil
-	}
+	m.gen++
+	myGen := m.gen
+	prev := m.active
+	m.active = nil
+	m.target = nil
 
 	factory, ok := m.factories[target.Engine]
 	if !ok {
 		m.mu.Unlock()
+		if prev != nil {
+			_ = prev.Close()
+		}
 		return fmt.Errorf("engine protokol tidak didukung: %s", target.Engine)
 	}
 
 	adapter := factory()
 	m.mu.Unlock()
 
-	if err := adapter.Connect(target, handlers); err != nil {
+	if prev != nil {
+		_ = prev.Close()
+	}
+
+	origOnDisconnect := handlers.OnDisconnect
+	wrappedHandlers := handlers
+	wrappedHandlers.OnDisconnect = func(reason string) {
+		shouldEmit := false
+		m.mu.Lock()
+		if m.gen == myGen && m.active == adapter {
+			m.active = nil
+			m.target = nil
+			shouldEmit = true
+		}
+		m.mu.Unlock()
+		if shouldEmit && origOnDisconnect != nil {
+			origOnDisconnect(reason)
+		}
+	}
+
+	if err := adapter.Connect(target, wrappedHandlers); err != nil {
 		_ = adapter.Close()
 		return err
 	}
 
 	m.mu.Lock()
-	if m.active != nil {
-		_ = m.active.Close()
+	if m.gen != myGen {
+		m.mu.Unlock()
+		_ = adapter.Close()
+		return fmt.Errorf("koneksi sesi digantikan oleh koneksi baru")
 	}
 	m.active = adapter
 	m.target = &target
 	m.mu.Unlock()
 
 	// Ambil metadata secara asinkron agar perpindahan antar tab (khususnya tab berat/loading) tidak memblokir UI
-	go func(ad Adapter, h EventHandlers) {
-		if meta, err := ad.GetMetadata(); err == nil && h.OnMetadata != nil {
+	go func(ad Adapter, h EventHandlers, gen uint64) {
+		meta, err := ad.GetMetadata()
+		if err != nil || h.OnMetadata == nil {
+			return
+		}
+		m.mu.Lock()
+		stillActive := m.gen == gen && m.active == ad
+		m.mu.Unlock()
+		if stillActive {
 			h.OnMetadata(meta)
 		}
-	}(adapter, handlers)
+	}(adapter, handlers, myGen)
 
 	return nil
 }
 
 func (m *SessionManager) Disconnect() error {
 	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.active != nil {
-		err := m.active.Close()
-		m.active = nil
-		m.target = nil
-		return err
+	m.gen++
+	active := m.active
+	m.active = nil
+	m.target = nil
+	m.mu.Unlock()
+	if active != nil {
+		return active.Close()
 	}
 	return nil
 }

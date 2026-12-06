@@ -396,6 +396,16 @@ func (d *DOMInspector) Mutate(eval func(string) (string, error), action, key, va
 	return state, nil
 }
 
+func (d *DOMInspector) Reset(eval func(string) (string, error)) (DOMElementState, error) {
+	d.mu.Lock()
+	base := d.baseline
+	d.mu.Unlock()
+	if base == nil {
+		return DOMElementState{}, fmt.Errorf("no active element selected yet")
+	}
+	return d.Mutate(eval, "set_html", "", base.InitialOuterHTML)
+}
+
 func (d *DOMInspector) GetDiff(eval func(string) (string, error)) (DOMPatch, error) {
 	d.mu.Lock()
 	base := d.baseline
@@ -451,7 +461,7 @@ func (d *DOMInspector) GetDiff(eval func(string) (string, error)) (DOMPatch, err
 	}
 
 	header := []string{
-		fmt.Sprintf("--- Original <%s>", cur.TagName),
+		fmt.Sprintf("--- Original <%s>", base.TagName),
 		fmt.Sprintf("+++ Modified <%s>", cur.TagName),
 	}
 	return DOMPatch{

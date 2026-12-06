@@ -49,6 +49,14 @@ func BuildURLWithQuery(rawURL string, queryParams map[string]string) (string, er
 	return parsed.String(), nil
 }
 
+var replayHTTPClient = &http.Client{
+	Timeout: 15 * time.Second,
+	Transport: &http.Transport{
+		DisableKeepAlives: true,
+		TLSClientConfig:   &tls.Config{InsecureSkipVerify: true},
+	},
+}
+
 func ExecuteReplayBackend(req ReplayRequest) ReplayResponse {
 	start := time.Now()
 	finalURL, err := BuildURLWithQuery(req.URL, req.QueryParams)
@@ -72,25 +80,23 @@ func ExecuteReplayBackend(req ReplayRequest) ReplayResponse {
 	}
 
 	for k, v := range req.Headers {
-		if strings.TrimSpace(k) == "" {
+		trimmed := strings.TrimSpace(k)
+		if trimmed == "" || strings.HasPrefix(trimmed, ":") {
 			continue
 		}
 		// Hindari konflik Host header saat di-set manual oleh client
-		if strings.EqualFold(k, "Host") {
+		if strings.EqualFold(trimmed, "Host") {
 			httpReq.Host = v
 			continue
 		}
-		httpReq.Header.Set(k, v)
+		// Jangan teruskan Accept-Encoding manual agar Go tetap mendekompresi gzip secara transparan
+		if strings.EqualFold(trimmed, "Accept-Encoding") {
+			continue
+		}
+		httpReq.Header.Set(trimmed, v)
 	}
 
-	client := &http.Client{
-		Timeout: 15 * time.Second,
-		Transport: &http.Transport{
-			TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
-		},
-	}
-
-	resp, err := client.Do(httpReq)
+	resp, err := replayHTTPClient.Do(httpReq)
 	duration := time.Since(start).Milliseconds()
 	if err != nil {
 		return ReplayResponse{
@@ -150,9 +156,13 @@ func BuildBrowserFetchScript(req ReplayRequest) (string, error) {
 
 	return fmt.Sprintf(`(async () => {
 		const t0 = performance.now();
+		const ctrl = new AbortController();
+		const timer = setTimeout(() => ctrl.abort(), 20000);
 		try {
-			const res = await fetch(%s, %s);
+			const init = Object.assign({}, %s, { signal: ctrl.signal });
+			const res = await fetch(%s, init);
 			const text = await res.text();
+			const capped = text.length > 262144 ? text.slice(0, 262144) + "\n...[truncated at 256 KB]" : text;
 			const hdrs = {};
 			res.headers.forEach((v, k) => { hdrs[k] = v; });
 			return JSON.stringify({
@@ -160,7 +170,7 @@ func BuildBrowserFetchScript(req ReplayRequest) (string, error) {
 				statusText: res.statusText,
 				durationMs: Math.round(performance.now() - t0),
 				headers: hdrs,
-				body: text,
+				body: capped,
 				modeUsed: "browser"
 			});
 		} catch (e) {
@@ -173,6 +183,8 @@ func BuildBrowserFetchScript(req ReplayRequest) (string, error) {
 				modeUsed: "browser",
 				error: String(e)
 			});
+		} finally {
+			clearTimeout(timer);
 		}
-	})()`, string(urlJSON), string(optsJSON)), nil
+	})()`, string(optsJSON), string(urlJSON)), nil
 }

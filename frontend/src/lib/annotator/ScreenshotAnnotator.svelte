@@ -56,8 +56,14 @@
         { value: 12, label: "Bold" },
     ] as const;
 
+    const MAX_CANVAS_SIDE = 8192;
+
     let canvasEl: HTMLCanvasElement;
     let offscreenCanvas: HTMLCanvasElement | null = null;
+    let blurScratchCanvas: HTMLCanvasElement | null = null;
+    let canvasW = 0;
+    let canvasH = 0;
+    let redrawRafId: number | null = null;
     let imgObj = new Image();
 
     let activeTool = $state<Tool>("rect");
@@ -106,19 +112,28 @@
         return Math.max(1, canvasEl.width / 1280);
     }
 
+    function scheduleRedraw() {
+        if (redrawRafId !== null) return;
+        redrawRafId = requestAnimationFrame(() => {
+            redrawRafId = null;
+            redraw();
+        });
+    }
+
     function redraw() {
-        if (!canvasEl || !imgObj.complete || imgObj.naturalWidth === 0) return;
+        if (!canvasEl || !offscreenCanvas || canvasW === 0 || canvasH === 0)
+            return;
         const ctx = canvasEl.getContext("2d");
         if (!ctx) return;
 
-        if (canvasEl.width !== imgObj.naturalWidth) {
-            canvasEl.width = imgObj.naturalWidth;
+        if (canvasEl.width !== canvasW) {
+            canvasEl.width = canvasW;
         }
-        if (canvasEl.height !== imgObj.naturalHeight) {
-            canvasEl.height = imgObj.naturalHeight;
+        if (canvasEl.height !== canvasH) {
+            canvasEl.height = canvasH;
         }
-        ctx.clearRect(0, 0, canvasEl.width, canvasEl.height);
-        ctx.drawImage(imgObj, 0, 0);
+        ctx.clearRect(0, 0, canvasW, canvasH);
+        ctx.drawImage(offscreenCanvas, 0, 0);
 
         const allShapes = currentShape ? [...shapes, currentShape] : shapes;
         for (const s of allShapes) {
@@ -132,29 +147,53 @@
         ry: number,
         rw: number,
         rh: number,
-        // borderColor: string,
-        // strokeWidth: number,
     ) {
-        if (rw < 4 || rh < 4 || !offscreenCanvas) return;
+        if (!offscreenCanvas || canvasW === 0 || canvasH === 0) return;
+        const clampedX = Math.max(0, Math.min(canvasW, rx));
+        const clampedY = Math.max(0, Math.min(canvasH, ry));
+        const clampedW = Math.min(canvasW - clampedX, rx + rw - clampedX);
+        const clampedH = Math.min(canvasH - clampedY, ry + rh - clampedY);
+        if (clampedW < 4 || clampedH < 4) return;
 
         const pixelSize = Math.max(10, Math.round(getScaleFactor() * 14));
-        const sw = Math.max(1, Math.floor(rw / pixelSize));
-        const sh = Math.max(1, Math.floor(rh / pixelSize));
+        const sw = Math.max(1, Math.floor(clampedW / pixelSize));
+        const sh = Math.max(1, Math.floor(clampedH / pixelSize));
 
-        const tmp = document.createElement("canvas");
-        tmp.width = sw;
-        tmp.height = sh;
-        const tctx = tmp.getContext("2d");
+        if (!blurScratchCanvas) {
+            blurScratchCanvas = document.createElement("canvas");
+        }
+        if (blurScratchCanvas.width !== sw) blurScratchCanvas.width = sw;
+        if (blurScratchCanvas.height !== sh) blurScratchCanvas.height = sh;
+
+        const tctx = blurScratchCanvas.getContext("2d");
         if (tctx) {
+            tctx.clearRect(0, 0, sw, sh);
             tctx.imageSmoothingEnabled = false;
-            tctx.drawImage(offscreenCanvas, rx, ry, rw, rh, 0, 0, sw, sh);
+            tctx.drawImage(
+                offscreenCanvas,
+                clampedX,
+                clampedY,
+                clampedW,
+                clampedH,
+                0,
+                0,
+                sw,
+                sh,
+            );
 
             ctx.save();
             ctx.imageSmoothingEnabled = false;
-            ctx.drawImage(tmp, 0, 0, sw, sh, rx, ry, rw, rh);
-            // ctx.strokeStyle = borderColor;
-            // ctx.lineWidth = Math.max(2, strokeWidth * getScaleFactor() * 0.5);
-            // ctx.strokeRect(rx, ry, rw, rh);
+            ctx.drawImage(
+                blurScratchCanvas,
+                0,
+                0,
+                sw,
+                sh,
+                clampedX,
+                clampedY,
+                clampedW,
+                clampedH,
+            );
             ctx.restore();
         }
     }
@@ -427,7 +466,7 @@
                     })),
                 };
             });
-            redraw();
+            scheduleRedraw();
             return;
         }
 
@@ -443,7 +482,7 @@
             currentShape.x2 = pt.x;
             currentShape.y2 = pt.y;
         }
-        redraw();
+        scheduleRedraw();
     }
 
     function handlePointerUp() {
@@ -653,10 +692,23 @@
         panY = 0;
 
         imgObj.onload = () => {
+            const maxDim = Math.max(
+                imgObj.naturalWidth,
+                imgObj.naturalHeight,
+                1,
+            );
+            const clampScale = Math.min(1, MAX_CANVAS_SIDE / maxDim);
+            canvasW = Math.max(1, Math.round(imgObj.naturalWidth * clampScale));
+            canvasH = Math.max(
+                1,
+                Math.round(imgObj.naturalHeight * clampScale),
+            );
             offscreenCanvas = document.createElement("canvas");
-            offscreenCanvas.width = imgObj.naturalWidth;
-            offscreenCanvas.height = imgObj.naturalHeight;
-            offscreenCanvas.getContext("2d")?.drawImage(imgObj, 0, 0);
+            offscreenCanvas.width = canvasW;
+            offscreenCanvas.height = canvasH;
+            offscreenCanvas
+                .getContext("2d")
+                ?.drawImage(imgObj, 0, 0, canvasW, canvasH);
             redraw();
         };
         imgObj.src = `data:image/png;base64,${b64}`;
@@ -668,6 +720,7 @@
         window.addEventListener("blur", handleWindowBlur);
 
         return () => {
+            if (redrawRafId !== null) cancelAnimationFrame(redrawRafId);
             window.removeEventListener("keydown", handleKeyDown, true);
             window.removeEventListener("keyup", handleKeyUp, true);
             window.removeEventListener("blur", handleWindowBlur);

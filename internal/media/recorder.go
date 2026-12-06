@@ -41,46 +41,51 @@ const (
 )
 
 type presetSpec struct {
-	Height  int
-	FPS     int
-	Bitrate string
-	MaxRate string
-	BufSize string
-	CRF     string
+	Height        int
+	FPS           int
+	Bitrate       string
+	MobileBitrate string
+	MaxRate       string
+	BufSize       string
+	CRF           string
 }
 
 var presetCatalog = map[QualityPreset]presetSpec{
 	PresetCompact720p30: {
-		Height:  720,
-		FPS:     30,
-		Bitrate: "1800k",
-		MaxRate: "2500k",
-		BufSize: "5000k",
-		CRF:     "26",
+		Height:        720,
+		FPS:           30,
+		Bitrate:       "1800k",
+		MobileBitrate: "900k",
+		MaxRate:       "2500k",
+		BufSize:       "5000k",
+		CRF:           "26",
 	},
 	PresetCompact720p60: {
-		Height:  720,
-		FPS:     60,
-		Bitrate: "2800k",
-		MaxRate: "3800k",
-		BufSize: "7600k",
-		CRF:     "25",
+		Height:        720,
+		FPS:           60,
+		Bitrate:       "2800k",
+		MobileBitrate: "1500k",
+		MaxRate:       "3800k",
+		BufSize:       "7600k",
+		CRF:           "25",
 	},
 	PresetStandard1080p30: {
-		Height:  1080,
-		FPS:     30,
-		Bitrate: "3200k",
-		MaxRate: "4500k",
-		BufSize: "9000k",
-		CRF:     "24",
+		Height:        1080,
+		FPS:           30,
+		Bitrate:       "3200k",
+		MobileBitrate: "2200k",
+		MaxRate:       "4500k",
+		BufSize:       "9000k",
+		CRF:           "24",
 	},
 	PresetFullHD1080p60: {
-		Height:  1080,
-		FPS:     60,
-		Bitrate: "4800k",
-		MaxRate: "6500k",
-		BufSize: "13000k",
-		CRF:     "23",
+		Height:        1080,
+		FPS:           60,
+		Bitrate:       "4800k",
+		MobileBitrate: "3600k",
+		MaxRate:       "6500k",
+		BufSize:       "13000k",
+		CRF:           "23",
 	},
 }
 
@@ -133,10 +138,12 @@ type RecorderManager struct {
 	status         RecordingStatus
 	ffmpegPath     string
 	scrcpyPath     string
-	adbPath        string
-	activeMobile   string
-	usedADBPlain   bool
-	cachedEnc      *EncoderInfo
+	adbPath          string
+	activeMobile     string
+	usedADBPlain     bool
+	usedScrcpyMKV    bool
+	cachedEnc        *EncoderInfo
+	onUnexpectedStop func(reason string)
 
 	previewAddr string
 	previewOnce sync.Once
@@ -150,13 +157,40 @@ func (r *RecorderManager) SetScreencastSource(src ScreencastSource) {
 	r.screencast = src
 }
 
+func (r *RecorderManager) SetUnexpectedStopHandler(fn func(reason string)) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.onUnexpectedStop = fn
+}
+
 func NewRecorderManager(ffmpegPath, scrcpyPath, adbPath string) *RecorderManager {
+	go sweepStaleRecordings(filepath.Join(os.TempDir(), "tracesnap-recordings"), 12*time.Hour)
 	// Deteksi encoder dijalankan secara lazy (saat GetActiveEncoder / StartRecording)
 	// agar startup jendela utama tetap instan (< 800 ms).
 	return &RecorderManager{
 		ffmpegPath: ffmpegPath,
 		scrcpyPath: scrcpyPath,
 		adbPath:    adbPath,
+	}
+}
+
+func sweepStaleRecordings(dir string, maxAge time.Duration) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	cutoff := time.Now().Add(-maxAge)
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil {
+			continue
+		}
+		if info.ModTime().Before(cutoff) {
+			_ = os.Remove(filepath.Join(dir, entry.Name()))
+		}
 	}
 }
 
@@ -339,7 +373,7 @@ func (r *RecorderManager) StartRecording(mode RecordingMode, preset QualityPrese
 	}
 
 	outDir := filepath.Join(os.TempDir(), "tracesnap-recordings")
-	_ = os.MkdirAll(outDir, 0o755)
+	_ = os.MkdirAll(outDir, 0o700)
 	outFile := filepath.Join(outDir, fmt.Sprintf("tracesnap-%s-%s-%s.mp4", mode, preset, time.Now().Format("20060102-150405")))
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -353,6 +387,7 @@ func (r *RecorderManager) StartRecording(mode RecordingMode, preset QualityPrese
 	var pacerDone chan struct{}
 	usedADB := false
 	usedSC := false
+	usedMKV := false
 
 	switch mode {
 	case RecordMobile:
@@ -360,25 +395,40 @@ func (r *RecorderManager) StartRecording(mode RecordingMode, preset QualityPrese
 			cancel()
 			return RecordingStatus{}, fmt.Errorf("perangkat Android belum dipilih")
 		}
+		mobBitrate := spec.MobileBitrate
+		if mobBitrate == "" {
+			mobBitrate = spec.Bitrate
+		}
 		if r.scrcpyPath != "" {
 			maxSize := fmt.Sprintf("%d", spec.Height)
 			maxFPS := fmt.Sprintf("%d", spec.FPS)
+			recTarget := outFile
+			if r.ffmpegPath != "" {
+				// Rekam ke kontainer Matroska (.mkv) agar tahan terhadap penghentian paksa (mis. di Windows)
+				// lalu di-remux instan (0% CPU copy) menjadi MP4 +faststart saat StopRecording.
+				recTarget = outFile + ".raw.mkv"
+				usedMKV = true
+			}
 			cmd = exec.CommandContext(ctx, r.scrcpyPath,
 				"-s", mobileSerial,
 				"--no-window",
 				"--no-audio",
 				"--max-size="+maxSize,
 				"--max-fps="+maxFPS,
-				"--video-bit-rate="+spec.Bitrate,
-				"--record="+outFile,
+				"--video-bit-rate="+mobBitrate,
+				"--record="+recTarget,
 			)
 			encLabel = "Zero-Copy H.264 Remux (scrcpy)"
 		} else if r.adbPath != "" {
 			usedADB = true
+			bpsStr := "2200000"
+			if kbps, parseErr := strconv.Atoi(strings.TrimSuffix(mobBitrate, "k")); parseErr == nil && kbps > 0 {
+				bpsStr = strconv.Itoa(kbps * 1000)
+			}
 			cmd = exec.CommandContext(ctx, r.adbPath,
 				"-s", mobileSerial,
 				"shell", "screenrecord",
-				"--bit-rate", "4000000",
+				"--bit-rate", bpsStr,
 				"/sdcard/tracesnap_tmp.mp4",
 			)
 			encLabel = "Android Hardware screenrecord"
@@ -477,6 +527,7 @@ func (r *RecorderManager) StartRecording(mode RecordingMode, preset QualityPrese
 	r.cancel = cancel
 	r.portalSession = portalSess
 	r.usedScreencast = usedSC
+	r.usedScrcpyMKV = usedMKV
 	r.stopPacerFn = stopPacerFn
 	r.pacerDone = pacerDone
 	r.usedADBPlain = usedADB
@@ -492,8 +543,8 @@ func (r *RecorderManager) StartRecording(mode RecordingMode, preset QualityPrese
 	st := r.status
 	r.mu.Unlock()
 
-	go func(c *exec.Cmd, ps *PortalScreenCastSession, doneCh chan struct{}, isSC bool, stopFn func(), sc SrcStopper) {
-		_ = c.Wait()
+	go func(c *exec.Cmd, ps *PortalScreenCastSession, doneCh chan struct{}, isSC bool, stopFn func(), sc SrcStopper, errBuf *bytes.Buffer) {
+		waitErr := c.Wait()
 		close(doneCh)
 		if isSC {
 			if stopFn != nil {
@@ -506,6 +557,8 @@ func (r *RecorderManager) StartRecording(mode RecordingMode, preset QualityPrese
 		if ps != nil {
 			ps.Close()
 		}
+		var unexpectedCb func(string)
+		var unexpectedReason string
 		r.mu.Lock()
 		if r.cmd == c {
 			r.status.Active = false
@@ -515,13 +568,38 @@ func (r *RecorderManager) StartRecording(mode RecordingMode, preset QualityPrese
 			r.cancel = nil
 			r.portalSession = nil
 			r.usedScreencast = false
+			r.usedScrcpyMKV = false
 			r.stopPacerFn = nil
 			r.pacerDone = nil
+			unexpectedCb = r.onUnexpectedStop
+			unexpectedReason = "Proses perekaman berhenti mendadak"
+			if errBuf != nil {
+				if detail := lastStderrLines(errBuf.String(), 2); detail != "" {
+					unexpectedReason += ": " + detail
+				}
+			} else if waitErr != nil {
+				unexpectedReason += ": " + waitErr.Error()
+			}
 		}
 		r.mu.Unlock()
-	}(cmd, portalSess, procDone, usedSC, stopPacerFn, scSource)
+		if unexpectedCb != nil {
+			unexpectedCb(unexpectedReason)
+		}
+	}(cmd, portalSess, procDone, usedSC, stopPacerFn, scSource, stderrBufPtr)
 
 	return st, nil
+}
+
+func lastStderrLines(raw string, maxLines int) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	lines := strings.Split(trimmed, "\n")
+	if len(lines) > maxLines {
+		lines = lines[len(lines)-maxLines:]
+	}
+	return strings.Join(lines, " | ")
 }
 
 type SrcStopper interface {
@@ -745,6 +823,7 @@ func (r *RecorderManager) StopRecording() (string, error) {
 	portalSess := r.portalSession
 	scSource := r.screencast
 	usedSC := r.usedScreencast
+	usedMKV := r.usedScrcpyMKV
 	stopPacerFn := r.stopPacerFn
 	pacerDone := r.pacerDone
 	outPath := r.status.OutputPath
@@ -759,6 +838,7 @@ func (r *RecorderManager) StopRecording() (string, error) {
 	r.cancel = nil
 	r.portalSession = nil
 	r.usedScreencast = false
+	r.usedScrcpyMKV = false
 	r.stopPacerFn = nil
 	r.pacerDone = nil
 	r.mu.Unlock()
@@ -820,6 +900,19 @@ func (r *RecorderManager) StopRecording() (string, error) {
 		}
 	} else if portalSess != nil {
 		portalSess.Close()
+	}
+
+	if usedMKV && r.ffmpegPath != "" && outPath != "" {
+		rawMKV := outPath + ".raw.mkv"
+		if stInfo, stErr := os.Stat(rawMKV); stErr == nil && stInfo.Size() > 0 {
+			remuxCmd := exec.Command(r.ffmpegPath, "-y", "-hide_banner", "-loglevel", "error", "-i", rawMKV, "-c:v", "copy", "-movflags", "+faststart", outPath)
+			sysbin.HideConsoleWindow(remuxCmd)
+			if err := remuxCmd.Run(); err == nil {
+				_ = os.Remove(rawMKV)
+			} else {
+				_ = os.Rename(rawMKV, outPath)
+			}
+		}
 	}
 
 	if usedADB && r.adbPath != "" && serial != "" {
@@ -1196,7 +1289,7 @@ func (r *RecorderManager) buildDesktopFFmpegCmd(ctx context.Context, enc Encoder
 		)
 
 	case "h264_nvenc":
-		vf := fmt.Sprintf("scale=-2:%d:flags=lanczos,format=yuv420p", spec.Height)
+		vf := fmt.Sprintf("scale=-2:'min(ih,%d)':flags=lanczos,format=yuv420p", spec.Height)
 		args = append(args, inputArgs...)
 		args = append(args,
 			"-vf", vf,
@@ -1213,7 +1306,11 @@ func (r *RecorderManager) buildDesktopFFmpegCmd(ctx context.Context, enc Encoder
 		)
 
 	case "h264_qsv":
-		vf := fmt.Sprintf("scale=-2:%d,format=nv12", spec.Height)
+		vf := fmt.Sprintf("scale=-2:'min(ih,%d)',format=nv12", spec.Height)
+		args = append(args,
+			"-init_hw_device", "qsv=hw",
+			"-filter_hw_device", "hw",
+		)
 		args = append(args, inputArgs...)
 		args = append(args,
 			"-vf", vf,
@@ -1229,7 +1326,7 @@ func (r *RecorderManager) buildDesktopFFmpegCmd(ctx context.Context, enc Encoder
 		)
 
 	case "h264_amf":
-		vf := fmt.Sprintf("scale=-2:%d:flags=lanczos,format=yuv420p", spec.Height)
+		vf := fmt.Sprintf("scale=-2:'min(ih,%d)':flags=lanczos,format=yuv420p", spec.Height)
 		args = append(args, inputArgs...)
 		args = append(args,
 			"-vf", vf,
@@ -1245,7 +1342,7 @@ func (r *RecorderManager) buildDesktopFFmpegCmd(ctx context.Context, enc Encoder
 		)
 
 	case "h264_videotoolbox":
-		vf := fmt.Sprintf("scale=-2:%d:flags=lanczos,format=yuv420p", spec.Height)
+		vf := fmt.Sprintf("scale=-2:'min(ih,%d)':flags=lanczos,format=yuv420p", spec.Height)
 		args = append(args, inputArgs...)
 		args = append(args,
 			"-vf", vf,
@@ -1259,7 +1356,7 @@ func (r *RecorderManager) buildDesktopFFmpegCmd(ctx context.Context, enc Encoder
 		)
 
 	default:
-		vf := fmt.Sprintf("scale=-2:%d:flags=lanczos,format=yuv420p", spec.Height)
+		vf := fmt.Sprintf("scale=-2:'min(ih,%d)':flags=lanczos,format=yuv420p", spec.Height)
 		args = append(args, inputArgs...)
 		args = append(args,
 			"-vf", vf,
@@ -1400,9 +1497,33 @@ func SaveRecordingTo(srcPath, destPath string) error {
 	if strings.TrimSpace(srcPath) == "" || strings.TrimSpace(destPath) == "" {
 		return fmt.Errorf("path sumber atau tujuan kosong")
 	}
-	data, err := os.ReadFile(srcPath)
+	if err := os.MkdirAll(filepath.Dir(destPath), 0o755); err != nil {
+		return err
+	}
+	inFile, err := os.Open(srcPath)
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(destPath, data, 0o644)
+	defer inFile.Close()
+
+	tmpDest := destPath + ".tmp"
+	outFile, err := os.OpenFile(tmpDest, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(outFile, inFile); err != nil {
+		_ = outFile.Close()
+		_ = os.Remove(tmpDest)
+		return err
+	}
+	if err := outFile.Sync(); err != nil {
+		_ = outFile.Close()
+		_ = os.Remove(tmpDest)
+		return err
+	}
+	if err := outFile.Close(); err != nil {
+		_ = os.Remove(tmpDest)
+		return err
+	}
+	return os.Rename(tmpDest, destPath)
 }
