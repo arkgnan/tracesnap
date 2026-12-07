@@ -128,6 +128,9 @@ func (l *Launcher) Launch(browser BrowserInfo, startURL string) (protocol.Target
 		}
 
 	case "gecko":
+		isZen := strings.Contains(strings.ToLower(browser.ID), "zen") ||
+			strings.Contains(strings.ToLower(browser.Name), "zen")
+
 		// Konfigurasi user.js untuk mengizinkan remote debugging tanpa prompt pada Firefox / Zen
 		// sekaligus melewati dialog Terms of Use (Firefox 136+) & Welcome Wizard (Firefox/Zen)
 		// agar tab pertama langsung terbuat saat -start-debugger-server dibuka.
@@ -144,14 +147,27 @@ user_pref("termsofuse.bypassNotification", true);
 user_pref("termsofuse.acceptedVersion", 999);
 user_pref("termsofuse.acceptedDate", "1740000000000");
 user_pref("zen.welcome-screen.seen", true);
+user_pref("zen.glance.enabled", false);
+user_pref("zen.tabs.open-external-links-in-glance", false);
 `
+		if isZen {
+			quotedURL, _ := json.Marshal(startURL)
+			userJS += fmt.Sprintf(
+				"user_pref(\"browser.startup.page\", 1);\nuser_pref(\"browser.startup.homepage\", %s);\nuser_pref(\"zen.workspaces.continue-where-left-off\", false);\n",
+				string(quotedURL),
+			)
+		}
 		_ = os.WriteFile(filepath.Join(profileDir, "user.js"), []byte(userJS), 0644)
 
 		args := []string{
 			"-no-remote",
 			"-profile", profileDir,
 			"-start-debugger-server", fmt.Sprintf("%d", port),
-			startURL,
+		}
+		// Pada Zen Browser, passing URL via argumen CLI memicu jendela terpisah "Little Zen";
+		// homepage di user.js sudah membuka startURL di satu window utama saja.
+		if !isZen {
+			args = append(args, startURL)
 		}
 		cmd = exec.Command(browser.Path, args...)
 		if err := cmd.Start(); err != nil {

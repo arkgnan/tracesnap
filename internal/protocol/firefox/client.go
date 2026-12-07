@@ -30,6 +30,7 @@ type Client struct {
 	pending           map[string]chan map[string]interface{}
 	evalWaitMu        sync.Mutex
 	evalWait          map[string]chan map[string]interface{}
+	evalEarly         map[string]map[string]interface{}
 	consoleAct        string
 	parentConsoleAct  string
 	tabAct            string
@@ -41,6 +42,8 @@ type Client struct {
 	eventSeq          atomic.Int64
 	handlers          protocol.EventHandlers
 	closed            atomic.Bool
+	metaMu            sync.Mutex
+	lastMeta          protocol.ViewportMetrics
 	dom               protocol.DOMInspector
 }
 
@@ -48,6 +51,7 @@ func NewAdapter() protocol.Adapter {
 	return &Client{
 		pending:        make(map[string]chan map[string]interface{}),
 		evalWait:       make(map[string]chan map[string]interface{}),
+		evalEarly:      make(map[string]map[string]interface{}),
 		recentNetEmits: make(map[string]int64),
 		rdpNetEvents:   make(map[string]protocol.NetworkError),
 	}
@@ -67,6 +71,9 @@ func (c *Client) Connect(target protocol.TargetInfo, handlers protocol.EventHand
 	c.reader = bufio.NewReader(conn)
 	c.handlers = handlers
 	c.closed.Store(false)
+	c.metaMu.Lock()
+	c.lastMeta = protocol.ViewportMetrics{}
+	c.metaMu.Unlock()
 
 	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
 	_, err = c.readPacket()
@@ -303,6 +310,12 @@ func (c *Client) readLoop() {
 			if resID, ok := pkt["resultID"].(string); ok && resID != "" {
 				c.evalWaitMu.Lock()
 				wch, exists := c.evalWait[resID]
+				if !exists {
+					if len(c.evalEarly) > 64 {
+						c.evalEarly = make(map[string]map[string]interface{})
+					}
+					c.evalEarly[resID] = pkt
+				}
 				c.evalWaitMu.Unlock()
 				if exists {
 					select {
@@ -311,6 +324,7 @@ func (c *Client) readLoop() {
 					}
 					continue
 				}
+				continue
 			}
 		}
 
@@ -915,14 +929,82 @@ func (c *Client) StopScreencast() error {
 }
 
 func (c *Client) GetMetadata() (protocol.ViewportMetrics, error) {
-	rawVal, err := c.evalJS(`JSON.stringify({width: window.innerWidth, height: window.innerHeight, devicePixelRatio: window.devicePixelRatio, userAgent: navigator.userAgent, origin: location.origin})`)
-	if err != nil {
-		return protocol.ViewportMetrics{}, err
+	const tabExpr = `JSON.stringify({width: window.innerWidth, height: window.innerHeight, devicePixelRatio: window.devicePixelRatio, userAgent: navigator.userAgent, origin: location.origin})`
+	var lastErr error
+
+	for attempt := 0; attempt < 2; attempt++ {
+		if attempt > 0 {
+			time.Sleep(120 * time.Millisecond)
+		}
+		rawVal, err := c.evalJS(tabExpr)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		if strings.TrimSpace(rawVal) == "" {
+			lastErr = fmt.Errorf("empty metadata payload")
+			continue
+		}
+		var metrics protocol.ViewportMetrics
+		if uErr := json.Unmarshal([]byte(rawVal), &metrics); uErr != nil {
+			lastErr = uErr
+			continue
+		}
+		if metrics.Width > 0 || metrics.Height > 0 || metrics.Origin != "" || metrics.UserAgent != "" {
+			c.metaMu.Lock()
+			c.lastMeta = metrics
+			c.metaMu.Unlock()
+			return metrics, nil
+		}
 	}
 
-	var metrics protocol.ViewportMetrics
-	err = json.Unmarshal([]byte(rawVal), &metrics)
-	return metrics, err
+	if parentAct := c.ensureParentConsoleActor(); parentAct != "" {
+		parentExpr := `(() => {
+			try {
+				const win = Services.wm.getMostRecentWindow("navigator:browser");
+				if (!win) return "";
+				const br = win.gBrowser && win.gBrowser.selectedBrowser;
+				if (!br) return "";
+				const zoom = br.fullZoom || 1;
+				const dpr = (br.browsingContext && br.browsingContext.overrideDPPX > 0) ? br.browsingContext.overrideDPPX : (win.devicePixelRatio || 1);
+				let origin = "";
+				try {
+					const pre = br.currentURI && br.currentURI.prePath;
+					if (pre && pre !== "about:") origin = pre;
+				} catch (_) {}
+				return JSON.stringify({
+					width: Math.max(0, Math.round((br.clientWidth || win.innerWidth || 0) / zoom)),
+					height: Math.max(0, Math.round((br.clientHeight || win.innerHeight || 0) / zoom)),
+					devicePixelRatio: dpr,
+					userAgent: (win.navigator && win.navigator.userAgent) || "",
+					origin
+				});
+			} catch (_) {
+				return "";
+			}
+		})()`
+		if pRaw, pErr := c.evalActorJSTimeout(parentAct, parentExpr, 3*time.Second); pErr == nil && strings.TrimSpace(pRaw) != "" {
+			var metrics protocol.ViewportMetrics
+			if json.Unmarshal([]byte(pRaw), &metrics) == nil && (metrics.Width > 0 || metrics.Height > 0 || metrics.Origin != "" || metrics.UserAgent != "") {
+				c.metaMu.Lock()
+				c.lastMeta = metrics
+				c.metaMu.Unlock()
+				return metrics, nil
+			}
+		}
+	}
+
+	c.metaMu.Lock()
+	cached := c.lastMeta
+	c.metaMu.Unlock()
+	if cached.Width > 0 || cached.Height > 0 || cached.Origin != "" {
+		return cached, nil
+	}
+
+	if lastErr != nil {
+		return protocol.ViewportMetrics{}, lastErr
+	}
+	return protocol.ViewportMetrics{}, fmt.Errorf("gagal membaca metadata tab Firefox")
 }
 
 func (c *Client) evalJS(expr string) (string, error) {
@@ -948,23 +1030,33 @@ func (c *Client) evalActorJSTimeout(actor, expr string, timeout time.Duration) (
 	// Pada Firefox RDP modern, evaluateJSAsync mengembalikan ack {resultID} lalu paket evaluationResult terpisah
 	if resID, hasID := resp["resultID"].(string); hasID && resID != "" && resp["result"] == nil {
 		wch := make(chan map[string]interface{}, 1)
+		var early map[string]interface{}
 		c.evalWaitMu.Lock()
-		c.evalWait[resID] = wch
+		if cached, ok := c.evalEarly[resID]; ok {
+			early = cached
+			delete(c.evalEarly, resID)
+		} else {
+			c.evalWait[resID] = wch
+		}
 		c.evalWaitMu.Unlock()
 
-		defer func() {
-			c.evalWaitMu.Lock()
-			delete(c.evalWait, resID)
-			c.evalWaitMu.Unlock()
-		}()
+		if early != nil {
+			resp = early
+		} else {
+			defer func() {
+				c.evalWaitMu.Lock()
+				delete(c.evalWait, resID)
+				c.evalWaitMu.Unlock()
+			}()
 
-		timer := time.NewTimer(timeout)
-		defer timer.Stop()
-		select {
-		case asyncResp := <-wch:
-			resp = asyncResp
-		case <-timer.C:
-			return "", fmt.Errorf("Firefox RDP evaluationResult timeout")
+			timer := time.NewTimer(timeout)
+			defer timer.Stop()
+			select {
+			case asyncResp := <-wch:
+				resp = asyncResp
+			case <-timer.C:
+				return "", fmt.Errorf("Firefox RDP evaluationResult timeout")
+			}
 		}
 	}
 

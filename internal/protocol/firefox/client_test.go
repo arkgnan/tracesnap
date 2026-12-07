@@ -223,3 +223,125 @@ func TestPickBestFirefoxTab(t *testing.T) {
 		}
 	})
 }
+
+func TestFirefoxGetMetadataFallbackOnEmptyEval(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer ln.Close()
+
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+
+		var writeMu sync.Mutex
+		reader := bufio.NewReader(conn)
+
+		writeMockRDP(conn, &writeMu, map[string]interface{}{
+			"from":            "root",
+			"applicationType": "browser",
+		})
+
+		evalSeq := 0
+		for {
+			pkt, err := readMockRDP(reader)
+			if err != nil {
+				return
+			}
+			to, _ := pkt["to"].(string)
+			msgType, _ := pkt["type"].(string)
+
+			switch {
+			case to == "root" && msgType == "listTabs":
+				writeMockRDP(conn, &writeMu, map[string]interface{}{
+					"from": "root",
+					"tabs": []interface{}{
+						map[string]interface{}{
+							"actor":        "server1.tab1",
+							"title":        "Unable to connect",
+							"url":          "about:neterror",
+							"consoleActor": "server1.console1",
+						},
+					},
+				})
+
+			case to == "root" && msgType == "getProcess":
+				writeMockRDP(conn, &writeMu, map[string]interface{}{
+					"from": "root",
+					"processDescriptor": map[string]interface{}{
+						"actor": "server1.proc0",
+					},
+				})
+
+			case to == "server1.proc0" && msgType == "getTarget":
+				writeMockRDP(conn, &writeMu, map[string]interface{}{
+					"from": "server1.proc0",
+					"process": map[string]interface{}{
+						"consoleActor": "server1.parentConsole0",
+					},
+				})
+
+			case to == "server1.console1" && msgType == "startListeners":
+				writeMockRDP(conn, &writeMu, map[string]interface{}{
+					"from":             "server1.console1",
+					"startedListeners": []string{"ConsoleAPI"},
+				})
+
+			case to == "server1.console1" && msgType == "evaluateJSAsync":
+				evalSeq++
+				resID := fmt.Sprintf("tab-eval-%d", evalSeq)
+				writeMockRDP(conn, &writeMu, map[string]interface{}{
+					"from":     "server1.console1",
+					"resultID": resID,
+				})
+				// Kembalikan string kosong seolah tab sedang transisi / about:neterror
+				writeMockRDP(conn, &writeMu, map[string]interface{}{
+					"from":     "server1.console1",
+					"type":     "evaluationResult",
+					"resultID": resID,
+					"result":   "",
+				})
+
+			case to == "server1.parentConsole0" && msgType == "evaluateJSAsync":
+				evalSeq++
+				resID := fmt.Sprintf("parent-eval-%d", evalSeq)
+				writeMockRDP(conn, &writeMu, map[string]interface{}{
+					"from":     "server1.parentConsole0",
+					"resultID": resID,
+				})
+				writeMockRDP(conn, &writeMu, map[string]interface{}{
+					"from":     "server1.parentConsole0",
+					"type":     "evaluationResult",
+					"resultID": resID,
+					"result":   `{"width":768,"height":920,"devicePixelRatio":2,"userAgent":"Mozilla/5.0 Firefox/136.0","origin":"http://localhost:8000"}`,
+				})
+
+			default:
+				writeMockRDP(conn, &writeMu, map[string]interface{}{"from": to})
+			}
+		}
+	}()
+
+	adapter := NewAdapter()
+	if err := adapter.Connect(protocol.TargetInfo{
+		Title:   "Unable to connect",
+		URL:     "about:neterror",
+		Engine:  "gecko",
+		TCPAddr: ln.Addr().String(),
+	}, protocol.EventHandlers{}); err != nil {
+		t.Fatalf("Connect failed: %v", err)
+	}
+	defer adapter.Close()
+
+	meta, err := adapter.GetMetadata()
+	if err != nil {
+		t.Fatalf("GetMetadata returned unexpected error on empty tab eval: %v", err)
+	}
+	if meta.Width != 768 || meta.Height != 920 || meta.DevicePixelRatio != 2 {
+		t.Fatalf("unexpected fallback metadata: %+v", meta)
+	}
+}
