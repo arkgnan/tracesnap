@@ -26,6 +26,8 @@ type NetworkError struct {
 	URL             string            `json:"url"`
 	Status          int               `json:"status"`
 	StatusText      string            `json:"statusText"`
+	ResourceType    string            `json:"resourceType,omitempty"`
+	ResponseSize    int64             `json:"responseSize,omitempty"`
 	DurationMs      int64             `json:"durationMs"`
 	RequestHeaders  map[string]string `json:"requestHeaders"`
 	RequestPayload  string            `json:"requestPayload"`

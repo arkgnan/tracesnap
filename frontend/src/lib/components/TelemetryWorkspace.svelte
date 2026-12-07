@@ -23,7 +23,10 @@
         newAttrName: string;
         newAttrValue: string;
         domDiff: protocol.DOMPatch | null;
-        onOpenReplayDrawer: (err: NetworkError) => void;
+        onOpenReplayDrawer: (
+            err: NetworkError,
+            mode: "detail" | "edit",
+        ) => void;
         onStartDOMPicker: () => Promise<void>;
         onCancelDOMPicker: () => Promise<void>;
         onSelectDOMBySelector: (selector: string) => Promise<void>;
@@ -252,14 +255,16 @@
                                     {err.durationMs} ms
                                 </span>
                                 <button
-                                    onclick={() => onOpenReplayDrawer(err)}
+                                    onclick={() =>
+                                        onOpenReplayDrawer(err, "detail")}
                                     class="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 font-sans transition cursor-pointer"
-                                    title="Inspect headers, payload & error body"
+                                    title="Inspect status, type, size, headers, request & response"
                                 >
                                     Detail
                                 </button>
                                 <button
-                                    onclick={() => onOpenReplayDrawer(err)}
+                                    onclick={() =>
+                                        onOpenReplayDrawer(err, "edit")}
                                     class="px-2 py-0.5 rounded bg-amber-500/20 hover:bg-amber-500 text-amber-300 hover:text-slate-950 border border-amber-500/40 font-sans font-medium transition cursor-pointer"
                                 >
                                     Edit & Resend
@@ -344,7 +349,7 @@
                                 type="text"
                                 bind:value={selectorQuery}
                                 disabled={!connectedLabel}
-                                placeholder="CSS selector (e.g., #pay-btn, button.primary)"
+                                placeholder="CSS selector (#pay-btn, button.primary)"
                                 onkeydown={(e) => {
                                     if (
                                         e.key === "Enter" &&
@@ -355,7 +360,7 @@
                                         );
                                     }
                                 }}
-                                class="w-56 bg-slate-950 border border-slate-700 rounded-md px-2.5 py-1 text-xs font-mono text-slate-200 disabled:opacity-50 focus:outline-none focus:border-sky-500"
+                                class="w-76 bg-slate-950 border border-slate-700 rounded-md px-2.5 py-1 text-xs font-mono text-slate-200 disabled:opacity-50 focus:outline-none focus:border-sky-500"
                             />
                             <button
                                 onclick={() => {
@@ -543,9 +548,9 @@
                     </div>
                 {:else}
                     <p class="text-slate-500 text-xs">
-                        Click <strong>Pick Element on Page</strong> then hover
-                        and click any element in the desktop browser or mobile
-                        screen to edit its text, attributes, or HTML directly.
+                        Click <strong>Pick Element on Page</strong> then hover and
+                        click any element in the desktop browser or mobile screen
+                        to edit its text, attributes, or HTML directly.
                     </p>
                 {/if}
             </div>
@@ -601,7 +606,9 @@
                                     <div
                                         class="w-16 h-12 rounded border border-indigo-800/60 bg-indigo-950/40 flex flex-col items-center justify-center text-indigo-300 shrink-0"
                                     >
-                                        <span class="text-xs font-bold">MP4</span>
+                                        <span class="text-xs font-bold">
+                                            MP4
+                                        </span>
                                         {#if cap.durationSec}
                                             <span class="text-[10px] font-mono">
                                                 {cap.durationSec.toFixed(1)}s
@@ -624,9 +631,13 @@
                                         class="text-[11px] text-slate-400 truncate"
                                         title={cap.url || cap.label}
                                     >
-                                        {cap.label || cap.url || "Local Capture"}
+                                        {cap.label ||
+                                            cap.url ||
+                                            "Local Capture"}
                                     </div>
-                                    <div class="flex items-center gap-1.5 pt-0.5">
+                                    <div
+                                        class="flex items-center gap-1.5 pt-0.5"
+                                    >
                                         <button
                                             onclick={() => onOpenCapture(cap)}
                                             class="px-2 py-0.5 rounded bg-sky-500/20 hover:bg-sky-500 text-sky-300 hover:text-slate-950 border border-sky-500/40 text-[11px] font-medium transition cursor-pointer"

@@ -13,6 +13,8 @@ export interface NetworkError {
   url: string;
   status: number;
   statusText: string;
+  resourceType?: string;
+  responseSize?: number;
   durationMs: number;
   requestHeaders?: Record<string, string>;
   requestPayload: string;

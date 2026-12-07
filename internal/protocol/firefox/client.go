@@ -31,6 +31,7 @@ type Client struct {
 	evalWaitMu        sync.Mutex
 	evalWait          map[string]chan map[string]interface{}
 	consoleAct        string
+	parentConsoleAct  string
 	tabAct            string
 	screenshotAct     string
 	browsingContextID float64
@@ -77,35 +78,40 @@ func (c *Client) Connect(target protocol.TargetInfo, handlers protocol.EventHand
 
 	go c.readLoop()
 
-	tabsResp, err := c.requestTimeout("root", "listTabs", nil, 5*time.Second)
-	if err != nil {
-		_ = c.Close()
-		return err
+	var selectedTab map[string]interface{}
+	var firstTabAt time.Time
+	deadline := time.Now().Add(8 * time.Second)
+	for {
+		tabsResp, reqErr := c.requestTimeout("root", "listTabs", nil, 3*time.Second)
+		if reqErr == nil {
+			tabs, _ := tabsResp["tabs"].([]interface{})
+			if len(tabs) > 0 {
+				if firstTabAt.IsZero() {
+					firstTabAt = time.Now()
+				}
+				candidate, matchedRealPage := pickBestFirefoxTab(tabs, target.URL, target.Title)
+				if candidate != nil {
+					selectedTab = candidate
+					if matchedRealPage || time.Since(firstTabAt) >= 2500*time.Millisecond {
+						break
+					}
+				}
+			}
+		}
+		if time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(250 * time.Millisecond)
 	}
 
-	tabs, _ := tabsResp["tabs"].([]interface{})
-	if len(tabs) == 0 {
+	if selectedTab == nil {
 		_ = c.Close()
 		return fmt.Errorf("no open tabs found in Firefox/Zen")
 	}
 
-	selectedTab, _ := tabs[0].(map[string]interface{})
-	for _, rawTab := range tabs {
-		tm, ok := rawTab.(map[string]interface{})
-		if !ok {
-			continue
-		}
-		tURL, _ := tm["url"].(string)
-		tTitle, _ := tm["title"].(string)
-		if (target.URL != "" && target.URL != "about:remote-debugging" && tURL == target.URL) ||
-			(target.Title != "" && tTitle == target.Title) {
-			selectedTab = tm
-			break
-		}
-	}
-
 	c.tabAct, _ = selectedTab["actor"].(string)
 	c.consoleAct, _ = selectedTab["consoleActor"].(string)
+	c.parentConsoleAct = ""
 	c.screenshotAct, _ = selectedTab["screenshotActor"].(string)
 	c.browsingContextID, _ = selectedTab["browsingContextID"].(float64)
 
@@ -140,6 +146,33 @@ func (c *Client) Connect(target protocol.TargetInfo, handlers protocol.EventHand
 	}
 
 	return nil
+}
+
+func pickBestFirefoxTab(tabs []interface{}, wantURL, wantTitle string) (tab map[string]interface{}, matchedRealPage bool) {
+	var firstValid map[string]interface{}
+	var firstHTTP map[string]interface{}
+	for _, rawTab := range tabs {
+		tm, ok := rawTab.(map[string]interface{})
+		if !ok {
+			continue
+		}
+		if firstValid == nil {
+			firstValid = tm
+		}
+		tURL, _ := tm["url"].(string)
+		tTitle, _ := tm["title"].(string)
+		if (wantURL != "" && wantURL != "about:remote-debugging" && tURL == wantURL) ||
+			(wantTitle != "" && tTitle == wantTitle) {
+			return tm, true
+		}
+		if firstHTTP == nil && (strings.HasPrefix(tURL, "http://") || strings.HasPrefix(tURL, "https://")) {
+			firstHTTP = tm
+		}
+	}
+	if firstHTTP != nil {
+		return firstHTTP, true
+	}
+	return firstValid, false
 }
 
 func (c *Client) Close() error {
@@ -592,7 +625,146 @@ func (c *Client) SetNetworkCondition(profile string) error {
 	return fmt.Errorf("network throttling is currently supported on Chromium (CDP) sessions only")
 }
 
+func (c *Client) ensureParentConsoleActor() string {
+	if c.parentConsoleAct != "" {
+		return c.parentConsoleAct
+	}
+	var procAct string
+	if resp, err := c.requestTimeout("root", "getProcess", map[string]interface{}{"id": 0}, 3*time.Second); err == nil {
+		if pd, ok := resp["processDescriptor"].(map[string]interface{}); ok {
+			procAct, _ = pd["actor"].(string)
+		}
+	}
+	if procAct == "" {
+		if listResp, err := c.requestTimeout("root", "listProcesses", nil, 3*time.Second); err == nil {
+			if procs, ok := listResp["processes"].([]interface{}); ok {
+				for _, raw := range procs {
+					pm, ok := raw.(map[string]interface{})
+					if !ok {
+						continue
+					}
+					if isParent, _ := pm["isParent"].(bool); isParent {
+						procAct, _ = pm["actor"].(string)
+						break
+					}
+					if idNum, ok := pm["id"].(float64); ok && idNum == 0 {
+						procAct, _ = pm["actor"].(string)
+						break
+					}
+				}
+			}
+		}
+	}
+	if procAct == "" {
+		return ""
+	}
+	if tgtResp, err := c.requestTimeout(procAct, "getTarget", nil, 3*time.Second); err == nil {
+		if procObj, ok := tgtResp["process"].(map[string]interface{}); ok {
+			c.parentConsoleAct, _ = procObj["consoleActor"].(string)
+		}
+		if c.parentConsoleAct == "" {
+			c.parentConsoleAct, _ = tgtResp["consoleActor"].(string)
+		}
+	}
+	return c.parentConsoleAct
+}
+
 func (c *Client) SetViewportOverride(width, height int, dpr float64, mobile bool) (protocol.ViewportMetrics, error) {
+	parentAct := c.ensureParentConsoleActor()
+	if parentAct != "" {
+		if width <= 0 || height <= 0 {
+			resetScript := `(() => {
+				try {
+					const win = Services.wm.getMostRecentWindow("navigator:browser");
+					if (!win) return "no-win";
+					const br = win.gBrowser && win.gBrowser.selectedBrowser;
+					if (br) {
+						br.fullZoom = 1;
+						if (br.browsingContext) br.browsingContext.overrideDPPX = 0;
+					}
+					if (win.__tracesnapOrigBounds) {
+						const o = win.__tracesnapOrigBounds;
+						delete win.__tracesnapOrigBounds;
+						if (win.windowState === win.STATE_MAXIMIZED || win.windowState === win.STATE_FULLSCREEN) {
+							win.restore();
+						}
+						if (o.w > 0 && o.h > 0) win.resizeTo(o.w, o.h);
+						if (o.maximized) win.maximize();
+					}
+				} catch (_) {}
+				return "ok";
+			})()`
+			_, _ = c.evalActorJSTimeout(parentAct, resetScript, 4*time.Second)
+			time.Sleep(80 * time.Millisecond)
+			return c.GetMetadata()
+		}
+
+		fitScript := fmt.Sprintf(`(() => {
+			try {
+				const win = Services.wm.getMostRecentWindow("navigator:browser");
+				if (!win) return "no-win";
+				const br = win.gBrowser && win.gBrowser.selectedBrowser;
+				if (!br) return "no-br";
+				if (!win.__tracesnapOrigBounds) {
+					win.__tracesnapOrigBounds = {
+						w: win.outerWidth,
+						h: win.outerHeight,
+						maximized: win.windowState === win.STATE_MAXIMIZED
+					};
+				}
+				br.fullZoom = 1;
+				if (!win.__tracesnapChrome) {
+					const cw = Math.max(0, Math.min(80, Math.round(win.outerWidth - (br.clientWidth || win.innerWidth))));
+					const ch = Math.max(0, Math.min(220, Math.round(win.outerHeight - (br.clientHeight || win.innerHeight))));
+					win.__tracesnapChrome = {
+						cw: cw || 16,
+						ch: ch || 88,
+						availW: (win.screen && win.screen.availWidth) || win.outerWidth,
+						availH: (win.screen && win.screen.availHeight) || win.outerHeight
+					};
+				}
+				const c = win.__tracesnapChrome;
+				if (win.windowState === win.STATE_MAXIMIZED || win.windowState === win.STATE_FULLSCREEN) {
+					win.restore();
+				}
+				const targetW = Math.min(c.availW, %d + c.cw);
+				const targetH = Math.min(c.availH, %d + c.ch);
+				win.resizeTo(targetW, targetH);
+			} catch (_) {}
+			return "ok";
+		})()`, width, height)
+		_, _ = c.evalActorJSTimeout(parentAct, fitScript, 4*time.Second)
+		time.Sleep(100 * time.Millisecond)
+
+		zoomScript := fmt.Sprintf(`(() => {
+			try {
+				const win = Services.wm.getMostRecentWindow("navigator:browser");
+				if (!win) return "no-win";
+				const br = win.gBrowser && win.gBrowser.selectedBrowser;
+				if (!br) return "no-br";
+				const c = win.__tracesnapChrome || { cw: 16, ch: 88, availW: win.outerWidth, availH: win.outerHeight };
+				const actualInnerW = Math.round(br.clientWidth || 0);
+				let zoom = actualInnerW > 0 ? actualInnerW / %d : 1;
+				zoom = Math.max(0.25, Math.min(2.0, zoom));
+				if (Math.abs(zoom - 1) < 0.015) zoom = 1;
+				if (zoom > 1) {
+					const desiredH = Math.min(c.availH, Math.round(%d * zoom) + c.ch);
+					if (desiredH > win.outerHeight + 2) {
+						win.resizeTo(win.outerWidth, desiredH);
+					}
+				}
+				br.fullZoom = Math.round(zoom * 1000) / 1000;
+				if (br.browsingContext && %g > 0) {
+					br.browsingContext.overrideDPPX = %g;
+				}
+			} catch (_) {}
+			return "ok";
+		})()`, width, height, dpr, dpr)
+		_, _ = c.evalActorJSTimeout(parentAct, zoomScript, 4*time.Second)
+		time.Sleep(50 * time.Millisecond)
+		return c.GetMetadata()
+	}
+
 	if width > 0 && height > 0 {
 		_, _ = c.evalJS(fmt.Sprintf(`(() => { try { window.resizeTo(%d, %d); } catch (_) {} return 'ok'; })()`, width, height))
 	}
@@ -758,11 +930,15 @@ func (c *Client) evalJS(expr string) (string, error) {
 }
 
 func (c *Client) evalJSTimeout(expr string, timeout time.Duration) (string, error) {
-	if c.consoleAct == "" {
+	return c.evalActorJSTimeout(c.consoleAct, expr, timeout)
+}
+
+func (c *Client) evalActorJSTimeout(actor, expr string, timeout time.Duration) (string, error) {
+	if actor == "" {
 		return "", fmt.Errorf("Firefox/Zen consoleActor is not ready")
 	}
 
-	resp, err := c.requestTimeout(c.consoleAct, "evaluateJSAsync", map[string]interface{}{
+	resp, err := c.requestTimeout(actor, "evaluateJSAsync", map[string]interface{}{
 		"text": expr,
 	}, timeout)
 	if err != nil {

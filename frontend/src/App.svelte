@@ -254,6 +254,7 @@
 
   // Edit & Resend Failed Request
   let selectedNetErr = $state<NetworkError | null>(null);
+  let requestModalMode = $state<"detail" | "edit">("detail");
   let replayResult = $state<protocol.ReplayResponse | null>(null);
   let replaying = $state(false);
 
@@ -1011,7 +1012,7 @@
       domPatchText:
         opts.includeDOMDiff && domDiff?.hasChanges ? domDiff.diffText : "",
       replaySummary: attachedReplaySummary,
-      appVersion: storeInfo?.appVersion ?? "0.1.2",
+      appVersion: storeInfo?.appVersion ?? "0.1.3",
     };
   }
 
@@ -1110,7 +1111,11 @@
     }
   }
 
-  function openReplayDrawer(err: NetworkError) {
+  function openReplayDrawer(
+    err: NetworkError,
+    mode: "detail" | "edit" = "detail",
+  ) {
+    requestModalMode = mode;
     selectedNetErr = err;
     replayResult = null;
   }
@@ -2036,6 +2041,7 @@
 <!-- Failed Request Inspector & Replay Modal (Spec 4.3) -->
 <RequestResendModal
   netErr={selectedNetErr}
+  initialMode={requestModalMode}
   {replaying}
   {replayResult}
   onClose={() => (selectedNetErr = null)}

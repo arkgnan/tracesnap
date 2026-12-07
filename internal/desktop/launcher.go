@@ -129,10 +129,21 @@ func (l *Launcher) Launch(browser BrowserInfo, startURL string) (protocol.Target
 
 	case "gecko":
 		// Konfigurasi user.js untuk mengizinkan remote debugging tanpa prompt pada Firefox / Zen
+		// sekaligus melewati dialog Terms of Use (Firefox 136+) & Welcome Wizard (Firefox/Zen)
+		// agar tab pertama langsung terbuat saat -start-debugger-server dibuka.
 		userJS := `user_pref("devtools.debugger.remote-enabled", true);
 user_pref("devtools.chrome.enabled", true);
 user_pref("devtools.debugger.prompt-connection", false);
 user_pref("browser.shell.checkDefaultBrowser", false);
+user_pref("browser.aboutwelcome.enabled", false);
+user_pref("trailhead.firstrun.didSeeAboutWelcome", true);
+user_pref("browser.startup.homepage_override.mstone", "ignore");
+user_pref("datareporting.policy.firstRunURL", "");
+user_pref("datareporting.policy.dataSubmissionPolicyBypassNotification", true);
+user_pref("termsofuse.bypassNotification", true);
+user_pref("termsofuse.acceptedVersion", 999);
+user_pref("termsofuse.acceptedDate", "1740000000000");
+user_pref("zen.welcome-screen.seen", true);
 `
 		_ = os.WriteFile(filepath.Join(profileDir, "user.js"), []byte(userJS), 0644)
 

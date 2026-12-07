@@ -4,6 +4,9 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"math"
+	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -26,33 +29,52 @@ type cdpEnvelope struct {
 }
 
 type cachedRequest struct {
-	Method    string
-	URL       string
-	Headers   map[string]string
-	PostData  string
-	StartTime time.Time
+	Method       string
+	URL          string
+	ResourceType string
+	Headers      map[string]string
+	PostData     string
+	StartTime    time.Time
 }
 
 const maxCapturedResponseBodyBytes = 256 * 1024
 
+type cdpWindowBounds struct {
+	Left        int    `json:"left,omitempty"`
+	Top         int    `json:"top,omitempty"`
+	Width       int    `json:"width,omitempty"`
+	Height      int    `json:"height,omitempty"`
+	WindowState string `json:"windowState,omitempty"`
+}
+
 type Client struct {
-	conn          *websocket.Conn
-	urlMu         sync.RWMutex
-	targetURL     string
-	writeMu       sync.Mutex
-	pendMu        sync.Mutex
-	pending       map[int64]chan cdpEnvelope
-	reqMu         sync.Mutex
-	requests      map[string]cachedRequest
-	pendingErrors map[string]protocol.NetworkError
-	seq           atomic.Int64
-	eventSeq      atomic.Int64
-	handlers      protocol.EventHandlers
-	closed        atomic.Bool
-	dom           protocol.DOMInspector
-	screencastMu  sync.RWMutex
-	screencastCb  func([]byte)
-	ackCh         chan int
+	conn           *websocket.Conn
+	urlMu          sync.RWMutex
+	targetURL      string
+	wsURL          string
+	targetID       string
+	winMu          sync.Mutex
+	origWinID      int
+	origBounds     *cdpWindowBounds
+	chromeW        int
+	chromeH        int
+	availW         int
+	availH         int
+	chromeMeasured bool
+	writeMu        sync.Mutex
+	pendMu         sync.Mutex
+	pending        map[int64]chan cdpEnvelope
+	reqMu          sync.Mutex
+	requests       map[string]cachedRequest
+	pendingErrors  map[string]protocol.NetworkError
+	seq            atomic.Int64
+	eventSeq       atomic.Int64
+	handlers       protocol.EventHandlers
+	closed         atomic.Bool
+	dom            protocol.DOMInspector
+	screencastMu   sync.RWMutex
+	screencastCb   func([]byte)
+	ackCh          chan int
 }
 
 func NewAdapter() protocol.Adapter {
@@ -83,6 +105,22 @@ func (c *Client) Connect(target protocol.TargetInfo, handlers protocol.EventHand
 	c.urlMu.Lock()
 	c.targetURL = target.URL
 	c.urlMu.Unlock()
+	_, parsedTargetID, _ := deriveBrowserVersionURL(target.WebSocketURL)
+	tid := target.ID
+	if tid == "" {
+		tid = parsedTargetID
+	}
+	c.winMu.Lock()
+	c.wsURL = target.WebSocketURL
+	c.targetID = tid
+	c.origWinID = 0
+	c.origBounds = nil
+	c.chromeW = 0
+	c.chromeH = 0
+	c.availW = 0
+	c.availH = 0
+	c.chromeMeasured = false
+	c.winMu.Unlock()
 	c.handlers = handlers
 	c.closed.Store(false)
 
@@ -296,6 +334,7 @@ func (c *Client) handleEvent(method string, rawParams json.RawMessage) {
 	case "Network.requestWillBeSent":
 		var p struct {
 			RequestID string `json:"requestId"`
+			Type      string `json:"type"`
 			Request   struct {
 				URL      string            `json:"url"`
 				Method   string            `json:"method"`
@@ -314,11 +353,12 @@ func (c *Client) handleEvent(method string, rawParams json.RawMessage) {
 				}
 			}
 			c.requests[p.RequestID] = cachedRequest{
-				Method:    p.Request.Method,
-				URL:       p.Request.URL,
-				Headers:   p.Request.Headers,
-				PostData:  p.Request.PostData,
-				StartTime: time.Now(),
+				Method:       p.Request.Method,
+				URL:          p.Request.URL,
+				ResourceType: p.Type,
+				Headers:      p.Request.Headers,
+				PostData:     p.Request.PostData,
+				StartTime:    time.Now(),
 			}
 			c.reqMu.Unlock()
 		}
@@ -326,11 +366,14 @@ func (c *Client) handleEvent(method string, rawParams json.RawMessage) {
 	case "Network.responseReceived":
 		var p struct {
 			RequestID string `json:"requestId"`
+			Type      string `json:"type"`
 			Response  struct {
-				URL        string            `json:"url"`
-				Status     int               `json:"status"`
-				StatusText string            `json:"statusText"`
-				Headers    map[string]string `json:"headers"`
+				URL               string            `json:"url"`
+				Status            int               `json:"status"`
+				StatusText        string            `json:"statusText"`
+				MimeType          string            `json:"mimeType"`
+				EncodedDataLength float64           `json:"encodedDataLength"`
+				Headers           map[string]string `json:"headers"`
 			} `json:"response"`
 		}
 		if err := json.Unmarshal(rawParams, &p); err != nil {
@@ -354,12 +397,21 @@ func (c *Client) handleEvent(method string, rawParams json.RawMessage) {
 			methodName = req.Method
 			dur = time.Since(req.StartTime).Milliseconds()
 		}
+		resType := p.Type
+		if resType == "" {
+			resType = req.ResourceType
+		}
+		if resType == "" {
+			resType = p.Response.MimeType
+		}
 		c.pendingErrors[p.RequestID] = protocol.NetworkError{
 			ID:              p.RequestID,
 			Method:          methodName,
 			URL:             p.Response.URL,
 			Status:          p.Response.Status,
 			StatusText:      p.Response.StatusText,
+			ResourceType:    resType,
+			ResponseSize:    int64(p.Response.EncodedDataLength),
 			DurationMs:      dur,
 			RequestHeaders:  req.Headers,
 			RequestPayload:  req.PostData,
@@ -370,7 +422,8 @@ func (c *Client) handleEvent(method string, rawParams json.RawMessage) {
 
 	case "Network.loadingFinished":
 		var p struct {
-			RequestID string `json:"requestId"`
+			RequestID         string  `json:"requestId"`
+			EncodedDataLength float64 `json:"encodedDataLength"`
 		}
 		if err := json.Unmarshal(rawParams, &p); err != nil {
 			return
@@ -380,6 +433,9 @@ func (c *Client) handleEvent(method string, rawParams json.RawMessage) {
 		netErr, hasErr := c.pendingErrors[p.RequestID]
 		if hasErr {
 			delete(c.pendingErrors, p.RequestID)
+			if netErr.ResponseSize == 0 && p.EncodedDataLength > 0 {
+				netErr.ResponseSize = int64(p.EncodedDataLength)
+			}
 		}
 		c.reqMu.Unlock()
 
@@ -429,6 +485,7 @@ func (c *Client) handleEvent(method string, rawParams json.RawMessage) {
 			URL:            req.URL,
 			Status:         0,
 			StatusText:     statusLabel,
+			ResourceType:   req.ResourceType,
 			DurationMs:     time.Since(req.StartTime).Milliseconds(),
 			RequestHeaders: req.Headers,
 			RequestPayload: req.PostData,
@@ -561,21 +618,321 @@ func (c *Client) SetNetworkCondition(profile string) error {
 	return err
 }
 
+func deriveBrowserVersionURL(pageWSURL string) (versionURL, targetID string, ok bool) {
+	u, err := url.Parse(strings.TrimSpace(pageWSURL))
+	if err != nil || u.Host == "" {
+		return "", "", false
+	}
+	var scheme string
+	switch strings.ToLower(u.Scheme) {
+	case "ws":
+		scheme = "http"
+	case "wss":
+		scheme = "https"
+	default:
+		return "", "", false
+	}
+	const prefix = "/devtools/page/"
+	if idx := strings.Index(u.Path, prefix); idx >= 0 {
+		targetID = strings.Trim(u.Path[idx+len(prefix):], "/")
+	}
+	return fmt.Sprintf("%s://%s/json/version", scheme, u.Host), targetID, true
+}
+
+func computeFitWindowBounds(vpW, vpH, chromeW, chromeH, availW, availH int) (winW, winH int) {
+	if chromeW < 0 {
+		chromeW = 0
+	}
+	if chromeH < 0 {
+		chromeH = 0
+	}
+	winW = vpW + chromeW
+	winH = vpH + chromeH
+	if availW > 0 && winW > availW {
+		winW = availW
+	}
+	if availH > 0 && winH > availH {
+		winH = availH
+	}
+	return winW, winH
+}
+
+func (c *Client) withBrowserCDP(fn func(call func(method string, params map[string]interface{}) (json.RawMessage, error)) error) error {
+	if err := fn(func(method string, params map[string]interface{}) (json.RawMessage, error) {
+		return c.sendCommand(method, params)
+	}); err == nil {
+		return nil
+	}
+
+	c.winMu.Lock()
+	wsURL := c.wsURL
+	c.winMu.Unlock()
+
+	versionURL, _, ok := deriveBrowserVersionURL(wsURL)
+	if !ok {
+		return fmt.Errorf("browser WebSocket fallback unavailable")
+	}
+
+	httpClient := &http.Client{Timeout: 2 * time.Second}
+	resp, err := httpClient.Get(versionURL)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+
+	var verInfo struct {
+		WebSocketDebuggerURL string `json:"webSocketDebuggerUrl"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&verInfo); err != nil || verInfo.WebSocketDebuggerURL == "" {
+		return fmt.Errorf("browser webSocketDebuggerUrl tidak ditemukan")
+	}
+
+	dialer := websocket.Dialer{HandshakeTimeout: 2 * time.Second}
+	bConn, _, err := dialer.Dial(verInfo.WebSocketDebuggerURL, nil)
+	if err != nil {
+		return err
+	}
+	defer bConn.Close()
+
+	var seq int64
+	call := func(method string, params map[string]interface{}) (json.RawMessage, error) {
+		seq++
+		reqID := seq
+		_ = bConn.SetWriteDeadline(time.Now().Add(2 * time.Second))
+		if err := bConn.WriteJSON(map[string]interface{}{
+			"id":     reqID,
+			"method": method,
+			"params": params,
+		}); err != nil {
+			return nil, err
+		}
+		_ = bConn.SetReadDeadline(time.Now().Add(2 * time.Second))
+		for {
+			var env cdpEnvelope
+			if err := bConn.ReadJSON(&env); err != nil {
+				return nil, err
+			}
+			if env.ID != reqID {
+				continue
+			}
+			if env.Error != nil {
+				return nil, fmt.Errorf("CDP error %d: %s", env.Error.Code, env.Error.Message)
+			}
+			return env.Result, nil
+		}
+	}
+
+	return fn(call)
+}
+
+func clampInt(v, minVal, maxVal int) int {
+	if v < minVal {
+		return minVal
+	}
+	if v > maxVal {
+		return maxVal
+	}
+	return v
+}
+
+func computeViewportScaleAndHeight(vpW, vpH, actualInnerW, actualInnerH int) (scale float64, emuH int) {
+	scale = 1.0
+	emuH = vpH
+	if vpW > 0 && actualInnerW > 0 && actualInnerW < vpW {
+		raw := float64(actualInnerW) / float64(vpW)
+		if raw < 0.25 {
+			raw = 0.25
+		}
+		if math.Abs(raw-1.0) >= 0.015 {
+			scale = math.Round(raw*1000) / 1000
+		}
+	}
+	if actualInnerH > 0 && scale > 0 {
+		maxFitH := int(math.Floor(float64(actualInnerH) / scale))
+		if maxFitH >= 200 && emuH > maxFitH {
+			emuH = maxFitH
+		}
+	}
+	return scale, emuH
+}
+
+func (c *Client) measureWindowChrome() (availW, availH int) {
+	c.winMu.Lock()
+	if c.chromeMeasured {
+		availW = c.availW
+		availH = c.availH
+		c.winMu.Unlock()
+		return availW, availH
+	}
+	c.winMu.Unlock()
+
+	raw, err := c.evalJS(`JSON.stringify({
+		outerW: window.outerWidth || 0,
+		outerH: window.outerHeight || 0,
+		innerW: window.innerWidth || 0,
+		innerH: window.innerHeight || 0,
+		availW: (window.screen && window.screen.availWidth) || 0,
+		availH: (window.screen && window.screen.availHeight) || 0
+	})`)
+
+	var m struct {
+		OuterW int `json:"outerW"`
+		OuterH int `json:"outerH"`
+		InnerW int `json:"innerW"`
+		InnerH int `json:"innerH"`
+		AvailW int `json:"availW"`
+		AvailH int `json:"availH"`
+	}
+	chromeW := 16
+	chromeH := 88
+	if err == nil && json.Unmarshal([]byte(raw), &m) == nil {
+		availW = m.AvailW
+		availH = m.AvailH
+		if m.OuterW > 0 && m.InnerW > 0 && m.OuterH > 0 && m.InnerH > 0 {
+			chromeW = clampInt(m.OuterW-m.InnerW, 0, 80)
+			chromeH = clampInt(m.OuterH-m.InnerH, 0, 220)
+		}
+	}
+
+	c.winMu.Lock()
+	if !c.chromeMeasured {
+		c.chromeW = chromeW
+		c.chromeH = chromeH
+		c.availW = availW
+		c.availH = availH
+		c.chromeMeasured = true
+	} else {
+		availW = c.availW
+		availH = c.availH
+	}
+	c.winMu.Unlock()
+	return availW, availH
+}
+
+func (c *Client) fitWindowToViewport(vpW, vpH, availW, availH int) (actualInnerW, actualInnerH int) {
+	c.winMu.Lock()
+	targetID := c.targetID
+	chromeW := c.chromeW
+	chromeH := c.chromeH
+	c.winMu.Unlock()
+
+	_ = c.withBrowserCDP(func(call func(method string, params map[string]interface{}) (json.RawMessage, error)) error {
+		params := map[string]interface{}{}
+		if targetID != "" {
+			params["targetId"] = targetID
+		}
+		res, err := call("Browser.getWindowForTarget", params)
+		if err != nil {
+			return err
+		}
+		var winInfo struct {
+			WindowID int             `json:"windowId"`
+			Bounds   cdpWindowBounds `json:"bounds"`
+		}
+		if err := json.Unmarshal(res, &winInfo); err != nil || winInfo.WindowID == 0 {
+			return fmt.Errorf("gagal membaca windowId target")
+		}
+
+		c.winMu.Lock()
+		if c.origBounds == nil {
+			saved := winInfo.Bounds
+			c.origWinID = winInfo.WindowID
+			c.origBounds = &saved
+		}
+		c.winMu.Unlock()
+
+		winW, winH := computeFitWindowBounds(vpW, vpH, chromeW, chromeH, availW, availH)
+		if winInfo.Bounds.WindowState == "maximized" || winInfo.Bounds.WindowState == "fullscreen" {
+			_, _ = call("Browser.setWindowBounds", map[string]interface{}{
+				"windowId": winInfo.WindowID,
+				"bounds": map[string]interface{}{
+					"windowState": "normal",
+				},
+			})
+		}
+		if _, err := call("Browser.setWindowBounds", map[string]interface{}{
+			"windowId": winInfo.WindowID,
+			"bounds": map[string]interface{}{
+				"windowState": "normal",
+				"width":       winW,
+				"height":      winH,
+			},
+		}); err != nil {
+			return err
+		}
+
+		// Tunggu window manager menyelesaikan resize lalu baca ukuran aktual (misal minimum lebar Chrome ~500px)
+		time.Sleep(90 * time.Millisecond)
+		if afterRes, aErr := call("Browser.getWindowForTarget", params); aErr == nil {
+			var actualInfo struct {
+				Bounds cdpWindowBounds `json:"bounds"`
+			}
+			if json.Unmarshal(afterRes, &actualInfo) == nil && actualInfo.Bounds.Width > 0 && actualInfo.Bounds.Height > 0 {
+				actualInnerW = max(1, actualInfo.Bounds.Width-chromeW)
+				actualInnerH = max(1, actualInfo.Bounds.Height-chromeH)
+			}
+		}
+		return nil
+	})
+	return actualInnerW, actualInnerH
+}
+
+func (c *Client) restoreWindowBounds() {
+	c.winMu.Lock()
+	orig := c.origBounds
+	winID := c.origWinID
+	c.origBounds = nil
+	c.winMu.Unlock()
+
+	if orig == nil || winID == 0 {
+		return
+	}
+
+	_ = c.withBrowserCDP(func(call func(method string, params map[string]interface{}) (json.RawMessage, error)) error {
+		if orig.Width > 0 && orig.Height > 0 {
+			_, _ = call("Browser.setWindowBounds", map[string]interface{}{
+				"windowId": winID,
+				"bounds": map[string]interface{}{
+					"windowState": "normal",
+					"width":       orig.Width,
+					"height":      orig.Height,
+				},
+			})
+		}
+		if orig.WindowState == "maximized" {
+			_, _ = call("Browser.setWindowBounds", map[string]interface{}{
+				"windowId": winID,
+				"bounds": map[string]interface{}{
+					"windowState": "maximized",
+				},
+			})
+		}
+		return nil
+	})
+}
+
 func (c *Client) SetViewportOverride(width, height int, dpr float64, mobile bool) (protocol.ViewportMetrics, error) {
 	if width <= 0 || height <= 0 {
 		if _, err := c.sendCommand("Emulation.clearDeviceMetricsOverride", nil); err != nil {
 			return protocol.ViewportMetrics{}, err
 		}
+		c.restoreWindowBounds()
+		time.Sleep(50 * time.Millisecond)
 		return c.GetMetadata()
 	}
 	if dpr <= 0 {
 		dpr = 1
 	}
+	_, _ = c.sendCommand("Emulation.clearDeviceMetricsOverride", nil)
+	availW, availH := c.measureWindowChrome()
+	actualInnerW, actualInnerH := c.fitWindowToViewport(width, height, availW, availH)
+	scale, emuH := computeViewportScaleAndHeight(width, height, actualInnerW, actualInnerH)
 	if _, err := c.sendCommand("Emulation.setDeviceMetricsOverride", map[string]interface{}{
 		"width":             width,
-		"height":            height,
+		"height":            emuH,
 		"deviceScaleFactor": dpr,
 		"mobile":            mobile,
+		"scale":             scale,
 	}); err != nil {
 		return protocol.ViewportMetrics{}, err
 	}

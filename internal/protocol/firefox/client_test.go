@@ -195,3 +195,31 @@ func TestFirefoxRDPNetworkErrorAndScreenshot(t *testing.T) {
 		t.Fatalf("unexpected screenshot base64: %q", gotShot)
 	}
 }
+
+func TestPickBestFirefoxTab(t *testing.T) {
+	blankTab := map[string]interface{}{"actor": "tab0", "url": "about:blank", "title": "New Tab"}
+	welcomeTab := map[string]interface{}{"actor": "tab1", "url": "about:welcome", "title": "Welcome"}
+	httpTab := map[string]interface{}{"actor": "tab2", "url": "https://example.com/login", "title": "Login"}
+	exactTab := map[string]interface{}{"actor": "tab3", "url": "http://localhost:8000/", "title": "App"}
+
+	t.Run("prefers exact match over about:blank and other http", func(t *testing.T) {
+		got, real := pickBestFirefoxTab([]interface{}{blankTab, httpTab, exactTab}, "http://localhost:8000/", "App")
+		if !real || got["actor"] != "tab3" {
+			t.Fatalf("got (%v, real=%v) want tab3 real=true", got["actor"], real)
+		}
+	})
+
+	t.Run("prefers any http tab over about:blank/welcome", func(t *testing.T) {
+		got, real := pickBestFirefoxTab([]interface{}{blankTab, welcomeTab, httpTab}, "http://localhost:9999/", "Other")
+		if !real || got["actor"] != "tab2" {
+			t.Fatalf("got (%v, real=%v) want tab2 real=true", got["actor"], real)
+		}
+	})
+
+	t.Run("falls back to first tab with real=false when only about:blank", func(t *testing.T) {
+		got, real := pickBestFirefoxTab([]interface{}{blankTab, welcomeTab}, "http://localhost:8000/", "")
+		if real || got["actor"] != "tab0" {
+			t.Fatalf("got (%v, real=%v) want tab0 real=false", got["actor"], real)
+		}
+	})
+}
