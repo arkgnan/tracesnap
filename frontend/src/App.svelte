@@ -256,6 +256,9 @@
   let statusMessage = $state<string>("");
   let errorMessage = $state<string>("");
   let caGuideMessage = $state<string>("");
+  let resettingProxySerial = $state<string>("");
+  let resetProxyDoneSerial = $state<string>("");
+  let pushingCASerial = $state<string>("");
 
   // Edit & Resend Failed Request
   let selectedNetErr = $state<NetworkError | null>(null);
@@ -822,6 +825,7 @@
       return;
     }
     forwardingBusy = true;
+    pushingCASerial = serial;
     errorMessage = "";
     caGuideMessage = "";
     try {
@@ -831,20 +835,30 @@
     } catch (err: any) {
       errorMessage = String(err);
     } finally {
+      pushingCASerial = "";
       forwardingBusy = false;
     }
   }
 
   async function handleClearDeviceProxy(serial: string) {
     forwardingBusy = true;
+    resettingProxySerial = serial;
+    resetProxyDoneSerial = "";
     errorMessage = "";
     try {
       await ClearDeviceProxy(serial);
       activeTunnels = await GetActiveTunnels();
       statusMessage = "Phone global proxy cleared.";
+      resetProxyDoneSerial = serial;
+      setTimeout(() => {
+        if (resetProxyDoneSerial === serial) {
+          resetProxyDoneSerial = "";
+        }
+      }, 2200);
     } catch (err: any) {
       errorMessage = String(err);
     } finally {
+      resettingProxySerial = "";
       forwardingBusy = false;
     }
   }
@@ -1754,7 +1768,7 @@
                         <button
                           onclick={() => handleForwardDomain(dev.serial)}
                           disabled={forwardingBusy}
-                          class="px-2.5 py-1 rounded text-xs font-medium bg-indigo-500/20 hover:bg-indigo-500 text-indigo-300 hover:text-white border border-indigo-500/40 transition cursor-pointer shrink-0"
+                          class="px-2.5 py-1 rounded text-xs font-medium bg-indigo-500/20 hover:bg-indigo-500 text-indigo-300 hover:text-white border border-indigo-500/40 active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed transition cursor-pointer shrink-0"
                         >
                           Bridge Domain
                         </button>
@@ -1763,18 +1777,26 @@
                         <button
                           onclick={() => handlePushCACert(dev.serial)}
                           disabled={forwardingBusy}
-                          class="px-2 py-0.5 rounded bg-amber-500/15 hover:bg-amber-500/30 text-amber-300 border border-amber-500/30 transition cursor-pointer"
+                          class="px-2 py-0.5 rounded bg-amber-500/15 hover:bg-amber-500/30 text-amber-300 border border-amber-500/30 active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed transition cursor-pointer"
                           title="Find local HTTPS Root CA (Herd/Valet/mkcert/Laragon) and push to phone Downloads"
                         >
-                          Trust HTTPS CA
+                          {pushingCASerial === dev.serial ? "Pushing CA..." : "Trust HTTPS CA"}
                         </button>
                         <button
                           onclick={() => handleClearDeviceProxy(dev.serial)}
                           disabled={forwardingBusy}
-                          class="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 transition cursor-pointer"
+                          class="px-2 py-0.5 rounded border active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed transition cursor-pointer {resetProxyDoneSerial === dev.serial
+                            ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
+                            : 'bg-slate-800 hover:bg-slate-700 text-slate-300 border-slate-700'}"
                           title="Reset Android global http_proxy setting"
                         >
-                          Reset Phone Proxy
+                          {#if resettingProxySerial === dev.serial}
+                            Resetting...
+                          {:else if resetProxyDoneSerial === dev.serial}
+                            Proxy Cleared ✓
+                          {:else}
+                            Reset Phone Proxy
+                          {/if}
                         </button>
                       </div>
                     </div>
