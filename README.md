@@ -55,5 +55,11 @@ wails dev -tags webkit2_41
 wails build -tags webkit2_41
 ```
 
+## Code Signing Policy
+
+Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
+
+For team roles, build provenance, and privacy disclosures, see [CODE_SIGNING_POLICY.md](./CODE_SIGNING_POLICY.md).
+
 ## License & Third-Party Attribution
 TraceSnap source code is licensed under the MIT License. License compliance details for external components (ADB, `scrcpy`, and FFmpeg) are listed in [THIRD_PARTY_LICENSES.md](./THIRD_PARTY_LICENSES.md).

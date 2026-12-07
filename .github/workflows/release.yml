@@ -51,7 +51,47 @@ jobs:
           Copy-Item THIRD_PARTY_LICENSES.md dist/portable/THIRD_PARTY_LICENSES.md
           Compress-Archive -Path dist/portable/* -DestinationPath "build/bin/TraceSnap-${{ steps.ver.outputs.version }}-windows-portable.zip" -Force
 
-      - name: Upload Windows Artifacts
+      - name: Check SignPath Configuration
+        id: signpath-cfg
+        shell: pwsh
+        env:
+          SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+          SIGNPATH_ORGANIZATION_ID: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+        run: |
+          $enabled = (-not [string]::IsNullOrWhiteSpace($env:SIGNPATH_API_TOKEN)) -and (-not [string]::IsNullOrWhiteSpace($env:SIGNPATH_ORGANIZATION_ID))
+          "enabled=$($enabled.ToString().ToLower())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+      - name: Upload Unsigned Windows Artifacts
+        if: steps.signpath-cfg.outputs.enabled == 'true'
+        id: upload-windows-unsigned
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-unsigned
+          path: |
+            build/bin/*-installer.exe
+            build/bin/TraceSnap-${{ steps.ver.outputs.version }}-windows-portable.zip
+
+      - name: Sign Windows Artifacts with SignPath
+        if: steps.signpath-cfg.outputs.enabled == 'true'
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG || 'tracesnap' }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG || 'release-signing' }}
+          github-artifact-id: ${{ steps.upload-windows-unsigned.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: dist/windows-signed
+
+      - name: Upload Signed Windows Artifacts
+        if: steps.signpath-cfg.outputs.enabled == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-release
+          path: dist/windows-signed/**
+
+      - name: Upload Unsigned Windows Artifacts (Fallback)
+        if: steps.signpath-cfg.outputs.enabled != 'true'
         uses: actions/upload-artifact@v4
         with:
           name: windows-release

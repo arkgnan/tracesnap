@@ -9,5 +9,12 @@
   "author": {
     "name": "arkgnan",
     "email": "dedi.ananto@gmail.com"
+  },
+  "info": {
+    "companyName": "arkgnan",
+    "productName": "TraceSnap",
+    "productVersion": "0.1.2",
+    "copyright": "Copyright © 2026 arkgnan",
+    "comments": "Local-First Mobile & Desktop Web Inspector"
   }
 }
