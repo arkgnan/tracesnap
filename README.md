@@ -18,24 +18,26 @@
 
 ## Cross-OS Installation Guide
 
+Download the latest release assets from [GitHub Releases](https://github.com/arkgnan/tracesnap/releases).
+
 ### 1. Windows (Windows 10 / 11 x64)
-* **Installer:** Run `TraceSnap-1.0.0-amd64-installer.exe` and follow the installation wizard.
-* **Portable Mode:** Extract `TraceSnap-1.0.0-windows-portable.zip`, then enable **Portable Mode (`./data`)** in **Settings** (or create a `data` folder next to `TraceSnap.exe`).
+* **Portable ZIP:** Download and extract `TraceSnap-<version>-windows-portable.zip`, then run `tracesnap.exe`.
+* **Portable Mode (`./data`):** The archive includes a `data/` folder next to `tracesnap.exe` so settings and caches stay portable without system installation (can also be toggled in **Settings**).
 
 ### 2. Linux (Ubuntu / Debian / Arch / CachyOS — X11 & Wayland)
 * **Debian / Ubuntu (`.deb`):**
   ```bash
-  sudo apt install ./tracesnap_1.0.0_amd64.deb
+  sudo apt install ./tracesnap_<version>_amd64.deb
   ```
 * **Universal AppImage (`.AppImage`):**
   ```bash
-  chmod +x tracesnap_1.0.0_amd64.AppImage
-  ./tracesnap_1.0.0_amd64.AppImage
+  chmod +x TraceSnap-<version>-x86_64.AppImage
+  ./TraceSnap-<version>-x86_64.AppImage
   ```
 * **Optional System Dependencies (if not using bundled packages):** `android-tools` (adb), `scrcpy`, `ffmpeg`, and `wl-clipboard` (Wayland) or `xclip` (X11).
 
 ### 3. macOS (Apple Silicon & Intel)
-* Open `TraceSnap-1.0.0-beta.1.dmg` and drag `TraceSnap.app` to the Applications folder.
+* Open `TraceSnap-<version>-universal.dmg` and drag `TraceSnap.app` to the Applications folder.
 * Since initial releases use *ad-hoc* code signing, remove the Gatekeeper quarantine attribute before launching the app for the first time:
   ```bash
   xattr -cr /Applications/TraceSnap.app
@@ -43,16 +45,31 @@
 * Launch **TraceSnap** from Launchpad or the Applications folder.
 
 ## Building from Source (Development)
-Ensure **Go 1.26+**, **Bun** (or Node.js 22+), and **Wails CLI v2** are installed:
+
+Ensure **Go 1.26+** and **Bun** (or Node.js 22+) are installed, then install **Wails CLI v2** and make sure Go's `bin` directory is in your `PATH`:
+
 ```bash
-# 1. Install frontend dependencies
+# 1. Install Wails CLI v2
+go install github.com/wailsapp/wails/v2/cmd/wails@latest
+
+# 2. Ensure Go bin directory is on PATH (pick your shell):
+# Linux / macOS:
+export PATH="$PATH:$(go env GOPATH)/bin"
+# Windows (Git Bash):
+export PATH="$PATH:$(cygpath -u "$(go env GOPATH)")/bin"
+# Windows (PowerShell):
+# $env:Path += ";$(go env GOPATH)\bin"
+
+# 3. Install frontend dependencies
 bun install --cwd frontend
 
-# 2. Run in development mode (use -tags webkit2_41 on Ubuntu 24.04+ / Fedora 40+ / Arch)
-wails dev -tags webkit2_41
+# 4. Run in development mode
+wails dev                    # Windows / macOS
+wails dev -tags webkit2_41   # Linux (Ubuntu 24.04+ / Fedora 40+ / Arch)
 
-# 3. Build production binary
-wails build -tags webkit2_41
+# 5. Build production binary
+wails build                  # Windows / macOS
+wails build -tags webkit2_41 # Linux (Ubuntu 24.04+ / Fedora 40+ / Arch)
 ```
 
 ## Code Signing Policy
