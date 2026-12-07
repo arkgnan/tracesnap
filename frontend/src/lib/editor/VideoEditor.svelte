@@ -1,7 +1,11 @@
 <script lang="ts">
   import { onMount, untrack } from "svelte";
   import { EventsOn } from "../../../wailsjs/runtime/runtime";
-  import { CancelEditedRender, GetVideoFilmstrip, RenderEditedRecording } from "../../../wailsjs/go/main/App";
+  import {
+    CancelEditedRender,
+    GetVideoFilmstrip,
+    RenderEditedRecording,
+  } from "../../../wailsjs/go/main/App";
   import { media } from "../../../wailsjs/go/models";
   import {
     SPEED_PRESETS,
@@ -20,7 +24,12 @@
   import { commit, initHistory, redo, undo } from "./history";
   import { formatTime, parseTimeInput } from "./geometry";
   import { rasterizeOverlay } from "./textRaster";
-  import { MjpegPlayer, VideoElementPlayer, canPlayMp4, type EdlPlayer } from "./playback";
+  import {
+    MjpegPlayer,
+    VideoElementPlayer,
+    canPlayMp4,
+    type EdlPlayer,
+  } from "./playback";
   import Timeline from "./Timeline.svelte";
   import TextOverlayLayer from "./TextOverlayLayer.svelte";
 
@@ -40,7 +49,14 @@
 
   let { srcPath, info, initialState, onStateChange }: Props = $props();
 
-  const TEXT_COLORS = ["#FFFFFF", "#F43F5E", "#F59E0B", "#22C55E", "#38BDF8", "#0F172A"];
+  const TEXT_COLORS = [
+    "#FFFFFF",
+    "#F43F5E",
+    "#F59E0B",
+    "#22C55E",
+    "#38BDF8",
+    "#0F172A",
+  ];
   const BG_OPTIONS = [
     { value: "#0F172A", label: "Dark" },
     { value: "#FFFFFF", label: "Light" },
@@ -59,7 +75,9 @@
 
   // Komponen di-remount per video ({#key} di App), jadi nilai awal props cukup dibaca sekali.
   let history = $state.raw(
-    initHistory<EditState>(untrack(() => initialState ?? createInitialState(info.durationSec || 1))),
+    initHistory<EditState>(
+      untrack(() => initialState ?? createInitialState(info.durationSec || 1)),
+    ),
   );
   let edit = $derived(history.present);
   let dragPreview = $state.raw<EditState | null>(null);
@@ -71,7 +89,9 @@
   let selectedSegId = $state("");
   let selectedOverlayId = $state("");
   let jumpText = $state("");
-  let playerMode = $state<"video" | "mjpeg">(untrack(() => (canPlayMp4(info.preferMJPEG) ? "video" : "mjpeg")));
+  let playerMode = $state<"video" | "mjpeg">(
+    untrack(() => (canPlayMp4(info.preferMJPEG) ? "video" : "mjpeg")),
+  );
   let mjpegSrc = $state("");
   let videoEl = $state<HTMLVideoElement | null>(null);
   let boxW = $state(0);
@@ -83,9 +103,14 @@
   let lastRender: { key: string; path: string } | null = null;
   let player: EdlPlayer | null = null;
 
-  let selectedOverlay = $derived(view.overlays.find((o) => o.id === selectedOverlayId) ?? null);
+  let selectedOverlay = $derived(
+    view.overlays.find((o) => o.id === selectedOverlayId) ?? null,
+  );
   let currentSpeed = $derived(
-    (view.segments.find((s) => s.id === selectedSegId) ?? locate(view, playhead)?.segment)?.speed ?? 1,
+    (
+      view.segments.find((s) => s.id === selectedSegId) ??
+      locate(view, playhead)?.segment
+    )?.speed ?? 1,
   );
 
   const callbacks = {
@@ -122,7 +147,8 @@
     const base = info.streamURL.replace(/\/stream$/, "");
     let p: EdlPlayer | null = null;
     if (mode === "video" && el) p = new VideoElementPlayer(el, callbacks);
-    if (mode === "mjpeg") p = new MjpegPlayer(base, (u) => (mjpegSrc = u), callbacks);
+    if (mode === "mjpeg")
+      p = new MjpegPlayer(base, (u) => (mjpegSrc = u), callbacks);
     player = p;
     untrack(() => p?.seek(playhead));
     return () => p?.destroy();
@@ -180,7 +206,8 @@
 
   function handleKey(e: KeyboardEvent) {
     const tag = (e.target as HTMLElement)?.tagName;
-    if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || rendering) return;
+    if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || rendering)
+      return;
     const k = e.key.toLowerCase();
     if ((e.ctrlKey || e.metaKey) && k === "z") {
       e.preventDefault();
@@ -226,7 +253,12 @@
       const out = await RenderEditedRecording(
         srcPath,
         media.EditDecisionList.createFrom({
-          segments: state.segments.map(({ id, srcStart, srcEnd, speed }) => ({ id, srcStart, srcEnd, speed })),
+          segments: state.segments.map(({ id, srcStart, srcEnd, speed }) => ({
+            id,
+            srcStart,
+            srcEnd,
+            speed,
+          })),
           overlays: state.overlays.map((o) => ({
             id: o.id,
             start: o.start,
@@ -249,20 +281,24 @@
       .then((f) => (filmstrip = f ?? []))
       .catch(() => (filmstrip = []));
 
-    const offProgress = EventsOn("editor:render_progress", (p: ExportProgress) => {
-      renderPct = p.percent;
-      renderLabel =
-        p.stage === "fallback"
-          ? `Retrying with ${p.encoder}…`
-          : p.mode === "copy"
-            ? "Fast export (stream copy)…"
-            : `Encoding • ${p.encoder}`;
-    });
+    const offProgress = EventsOn(
+      "editor:render_progress",
+      (p: ExportProgress) => {
+        renderPct = p.percent;
+        renderLabel =
+          p.stage === "fallback"
+            ? `Retrying with ${p.encoder}…`
+            : p.mode === "copy"
+              ? "Fast export (stream copy)…"
+              : `Encoding • ${p.encoder}`;
+      },
+    );
 
     const fallbackTimer =
       playerMode === "video"
         ? setTimeout(() => {
-            if (playerMode === "video" && (!videoEl || videoEl.readyState < 1)) playerMode = "mjpeg";
+            if (playerMode === "video" && (!videoEl || videoEl.readyState < 1))
+              playerMode = "mjpeg";
           }, 4000)
         : null;
 
@@ -292,7 +328,11 @@
         onerror={() => (playerMode = "mjpeg")}
       ></video>
     {:else if mjpegSrc}
-      <img src={mjpegSrc} alt="Recording preview" class="absolute inset-0 w-full h-full object-contain select-none" />
+      <img
+        src={mjpegSrc}
+        alt="Recording preview"
+        class="absolute inset-0 w-full h-full object-contain select-none"
+      />
     {/if}
 
     <TextOverlayLayer
@@ -312,27 +352,38 @@
     />
 
     {#if rendering}
-      <div class="absolute inset-0 z-30 bg-slate-950/85 flex flex-col items-center justify-center gap-3">
+      <div
+        class="absolute inset-0 z-30 bg-slate-950/85 flex flex-col items-center justify-center gap-3"
+      >
         <div class="text-sm text-slate-200">{renderLabel}</div>
         <div class="w-2/3 h-2 rounded bg-slate-800 overflow-hidden">
-          <div class="h-full bg-sky-500 transition-[width]" style:width="{renderPct}%"></div>
+          <div
+            class="h-full bg-sky-500 transition-[width]"
+            style:width="{renderPct}%"
+          ></div>
         </div>
-        <div class="font-mono text-xs text-slate-400">{renderPct.toFixed(0)}%</div>
+        <div class="font-mono text-xs text-slate-400">
+          {renderPct.toFixed(0)}%
+        </div>
         <button class={btn} onclick={() => CancelEditedRender()}>Cancel</button>
       </div>
     {/if}
   </div>
 
-  <div class="flex flex-nowrap items-center gap-1 bg-slate-900 border border-slate-800 rounded-lg px-2 py-1.5 text-[11px] shrink-0 overflow-x-auto">
+  <div
+    class="flex flex-nowrap items-center gap-1 bg-slate-900 border border-slate-800 rounded-lg px-2 py-1.5 text-[11px] shrink-0 overflow-x-auto"
+  >
     <button
       class="px-2.5 py-1 rounded bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold cursor-pointer shrink-0"
       onclick={togglePlay}
       title="Play / Pause (Space)"
       aria-label={playing ? "Pause" : "Play"}
     >
-      {playing ? "⏸" : "▶"}
+      {playing ? "⏸ Pause" : "▶ Play"}
     </button>
-    <span class="font-mono text-slate-300 px-1 shrink-0 whitespace-nowrap">{formatTime(playhead)} / {formatTime(total)}</span>
+    <span class="font-mono text-slate-300 px-1 shrink-0 whitespace-nowrap">
+      {formatTime(playhead)} / {formatTime(total)}
+    </span>
     <input
       class="w-12 shrink-0 bg-slate-950 border border-slate-700 rounded px-1.5 py-1 font-mono text-slate-200"
       placeholder="0:20"
@@ -343,42 +394,85 @@
       }}
     />
     <span class="w-px h-4 bg-slate-700 mx-0.5 shrink-0"></span>
-    <button class={btn} onclick={doSplit} title="Split at playhead (S)">✂ Split</button>
+    <button class={btn} onclick={doSplit} title="Split at playhead (S)">
+      ✂ Split
+    </button>
     <button
       class={btn}
       onclick={doDelete}
       disabled={!selectedOverlayId && edit.segments.length <= 1}
       title="Delete selected segment or text (Del)"
-      aria-label="Delete">🗑</button
+      aria-label="Delete"
     >
-    <div class="inline-flex items-center gap-0.5 shrink-0" title="Playback speed">
+      🗑
+    </button>
+    <div
+      class="inline-flex items-center gap-0.5 shrink-0"
+      title="Playback speed"
+    >
       {#each SPEED_PRESETS as sp}
-        <button class={currentSpeed === sp ? btnActive : btn} onclick={() => doSpeed(sp)}>{sp}×</button>
+        <button
+          class={currentSpeed === sp ? btnActive : btn}
+          onclick={() => doSpeed(sp)}
+        >
+          {sp}×
+        </button>
       {/each}
     </div>
-    <button class={btn} onclick={doAddText} title="Add text at playhead (T)">T+ Text</button>
-    <div class="ml-auto inline-flex items-center gap-1 shrink-0 pl-1 border-l border-slate-700">
-      <button class={btn} onclick={() => stepHistory(undo)} disabled={history.past.length === 0} title="Undo (Ctrl+Z)">↶</button>
-      <button class={btn} onclick={() => stepHistory(redo)} disabled={history.future.length === 0} title="Redo (Ctrl+Shift+Z)">↷</button>
-      <button class={btn} onclick={() => apply(createInitialState(sourceDuration))} disabled={isIdentity(edit, sourceDuration)}
-        >Reset</button
+    <button class={btn} onclick={doAddText} title="Add text at playhead (T)">
+      T+ Text
+    </button>
+    <div
+      class="ml-auto inline-flex items-center gap-1 shrink-0 pl-1 border-l border-slate-700"
+    >
+      <button
+        class={btn}
+        onclick={() => stepHistory(undo)}
+        disabled={history.past.length === 0}
+        title="Undo (Ctrl+Z)"
       >
+        ↶
+      </button>
+      <button
+        class={btn}
+        onclick={() => stepHistory(redo)}
+        disabled={history.future.length === 0}
+        title="Redo (Ctrl+Shift+Z)"
+      >
+        ↷
+      </button>
+      <button
+        class={btn}
+        onclick={() => apply(createInitialState(sourceDuration))}
+        disabled={isIdentity(edit, sourceDuration)}
+      >
+        Reset
+      </button>
     </div>
   </div>
 
   {#if selectedOverlay}
     {@const o = selectedOverlay}
-    <div class="flex flex-nowrap items-center gap-1.5 bg-slate-900 border border-violet-800/60 rounded-lg px-2 py-1.5 text-[11px] shrink-0 overflow-x-auto">
+    <div
+      class="flex flex-nowrap items-center gap-1.5 bg-slate-900 border border-violet-800/60 rounded-lg px-2 py-1.5 text-[11px] shrink-0 overflow-x-auto"
+    >
       <span class="text-violet-300 font-semibold shrink-0">Text</span>
       <input
         class="flex-1 min-w-[100px] bg-slate-950 border border-slate-700 rounded px-2 py-1 text-slate-100"
         value={o.text}
         maxlength="120"
-        onchange={(e) => apply(updateOverlay(edit, o.id, { text: e.currentTarget.value.trim() || o.text }))}
+        onchange={(e) =>
+          apply(
+            updateOverlay(edit, o.id, {
+              text: e.currentTarget.value.trim() || o.text,
+            }),
+          )}
       />
       {#each TEXT_COLORS as c}
         <button
-          class="w-4 h-4 rounded border cursor-pointer shrink-0 {o.color === c ? 'border-sky-400 ring-1 ring-sky-400' : 'border-slate-600'}"
+          class="w-4 h-4 rounded border cursor-pointer shrink-0 {o.color === c
+            ? 'border-sky-400 ring-1 ring-sky-400'
+            : 'border-slate-600'}"
           style:background={c}
           aria-label="Text color {c}"
           onclick={() => apply(updateOverlay(edit, o.id, { color: c }))}
@@ -387,7 +481,8 @@
       <select
         class="bg-slate-950 border border-slate-700 rounded px-1.5 py-1 text-slate-200 shrink-0"
         value={o.bgColor}
-        onchange={(e) => apply(updateOverlay(edit, o.id, { bgColor: e.currentTarget.value }))}
+        onchange={(e) =>
+          apply(updateOverlay(edit, o.id, { bgColor: e.currentTarget.value }))}
       >
         {#each BG_OPTIONS as b}
           <option value={b.value}>{b.label}</option>
@@ -402,10 +497,17 @@
           max="0.09"
           step="0.005"
           value={o.fontScale}
-          onchange={(e) => apply(updateOverlay(edit, o.id, { fontScale: Number(e.currentTarget.value) }))}
+          onchange={(e) =>
+            apply(
+              updateOverlay(edit, o.id, {
+                fontScale: Number(e.currentTarget.value),
+              }),
+            )}
         />
       </label>
-      <span class="font-mono text-slate-400 shrink-0 whitespace-nowrap">{formatTime(o.start)}–{formatTime(o.end)}</span>
+      <span class="font-mono text-slate-400 shrink-0 whitespace-nowrap">
+        {formatTime(o.start)}–{formatTime(o.end)}
+      </span>
       <button
         class={btn}
         title="Delete text"
@@ -413,8 +515,10 @@
         onclick={() => {
           apply(removeOverlay(edit, o.id));
           selectedOverlayId = "";
-        }}>🗑</button
+        }}
       >
+        🗑
+      </button>
     </div>
   {/if}
 
