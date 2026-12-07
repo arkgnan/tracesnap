@@ -989,18 +989,17 @@
 
                     <!-- Execution Mode + Copy as cURL -->
                     <div
-                        class="flex flex-wrap items-center justify-between gap-2 bg-slate-950/70 border border-slate-800 rounded-lg px-3 py-2 shrink-0"
+                        class="flex items-center justify-between gap-2 bg-slate-950/70 border border-slate-800 rounded-lg px-3 py-2 shrink-0"
                     >
                         <div
-                            class="flex flex-wrap items-center gap-4 text-slate-300"
+                            class="flex flex-wrap items-center gap-3 text-slate-300 text-[11px] min-w-0"
                         >
-                            <span
-                                class="text-[11px] text-slate-400 font-medium"
-                            >
-                                Execution Mode:
+                            <span class="text-slate-400 font-medium shrink-0">
+                                Mode:
                             </span>
                             <label
-                                class="flex items-center gap-1.5 cursor-pointer"
+                                class="flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                                title="Send via Active Browser Context (uses browser session & cookies)"
                             >
                                 <input
                                     type="radio"
@@ -1008,10 +1007,11 @@
                                     value="browser"
                                     class="accent-sky-500"
                                 />
-                                <span>Send via Active Browser Context</span>
+                                <span>Browser Context</span>
                             </label>
                             <label
-                                class="flex items-center gap-1.5 cursor-pointer"
+                                class="flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                                title="Send via Backend Go HTTP client (bypasses CORS)"
                             >
                                 <input
                                     type="radio"
@@ -1019,11 +1019,11 @@
                                     value="backend"
                                     class="accent-sky-500"
                                 />
-                                <span>Send via Backend (No CORS)</span>
+                                <span>Backend (No CORS)</span>
                             </label>
                             {#if mode === "browser"}
                                 <label
-                                    class="flex items-center gap-1.5 cursor-pointer text-slate-300 border-l border-slate-800 pl-3"
+                                    class="flex items-center gap-1.5 cursor-pointer text-slate-300 border-l border-slate-800 pl-2.5 whitespace-nowrap"
                                     title="Sets fetch credentials: 'include' so auth cookies are sent to cross-origin / separate-port APIs (same-origin cookies are always sent automatically)"
                                 >
                                     <input
@@ -1031,7 +1031,7 @@
                                         bind:checked={includeCredentials}
                                         class="accent-sky-500 cursor-pointer"
                                     />
-                                    <span>Include Cross-Origin Cookies</span>
+                                    <span>Cross-Origin Cookies</span>
                                 </label>
                             {/if}
                         </div>
@@ -1039,7 +1039,7 @@
                         <button
                             onclick={() =>
                                 copyWithBadge("curl-edit", buildCurlCommand(false))}
-                            class="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-[11px] font-mono text-sky-300 border border-slate-700 cursor-pointer"
+                            class="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-[11px] font-mono text-sky-300 border border-slate-700 cursor-pointer shrink-0 whitespace-nowrap"
                         >
                             {copiedTag === "curl-edit"
                                 ? "✓ Copied cURL!"
