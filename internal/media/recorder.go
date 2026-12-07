@@ -107,12 +107,6 @@ type RecordingStatus struct {
 	StartedAt    int64         `json:"startedAt"`
 }
 
-type VideoPreviewData struct {
-	DurationSec float64  `json:"durationSec"`
-	FPS         float64  `json:"fps"`
-	Frames      []string `json:"frames"`
-}
-
 type VideoPreviewInfo struct {
 	DurationSec float64 `json:"durationSec"`
 	StreamURL   string  `json:"streamURL"`
@@ -1221,64 +1215,6 @@ func (r *RecorderManager) handleSingleFrame(w http.ResponseWriter, req *http.Req
 	w.Header().Set("Content-Type", "image/jpeg")
 	w.Header().Set("Cache-Control", "no-store")
 	_, _ = w.Write(jpegBytes)
-}
-
-// ExtractVideoPreview membaca durasi MP4 dan mengekstrak maksimal 24 frame ringan agar WebKitGTK tidak hang
-func (r *RecorderManager) ExtractVideoPreview(videoPath string) (VideoPreviewData, error) {
-	if r.ffmpegPath == "" {
-		return VideoPreviewData{}, fmt.Errorf("FFmpeg tidak tersedia")
-	}
-	if _, err := os.Stat(videoPath); err != nil {
-		return VideoPreviewData{}, fmt.Errorf("file video tidak ditemukan: %w", err)
-	}
-
-	probeCmd := exec.Command(r.ffmpegPath, "-hide_banner", "-i", videoPath)
-	sysbin.HideConsoleWindow(probeCmd)
-	var probeOut bytes.Buffer
-	probeCmd.Stderr = &probeOut
-	_ = probeCmd.Run()
-
-	durationSec := parseFFmpegDuration(probeOut.String())
-	if durationSec <= 0 {
-		durationSec = 1.0
-	}
-
-	// Batasi maksimal 24 frame beresolusi 640px lebar agar IPC & WebKitGTK tetap ringan dan responsif
-	maxFrames := 24.0
-	sampleFPS := 2.0
-	if durationSec*sampleFPS > maxFrames {
-		sampleFPS = maxFrames / durationSec
-	}
-	if sampleFPS < 0.25 {
-		sampleFPS = 0.25
-	}
-
-	vf := fmt.Sprintf("fps=%.4f,scale=640:-2", sampleFPS)
-	cmd := exec.Command(r.ffmpegPath,
-		"-hide_banner", "-loglevel", "error",
-		"-i", videoPath,
-		"-vf", vf,
-		"-frames:v", "24",
-		"-q:v", "8",
-		"-f", "image2pipe",
-		"-vcodec", "mjpeg",
-		"pipe:1",
-	)
-	rawMJPEG, err := cmd.Output()
-	if err != nil || len(rawMJPEG) == 0 {
-		return VideoPreviewData{}, fmt.Errorf("gagal mengekstrak frame pratinjau: %w", err)
-	}
-
-	frames := splitMJPEGFrames(rawMJPEG)
-	if len(frames) == 0 {
-		return VideoPreviewData{}, fmt.Errorf("tidak ada frame terbaca dari hasil rekaman")
-	}
-
-	return VideoPreviewData{
-		DurationSec: durationSec,
-		FPS:         sampleFPS,
-		Frames:      frames,
-	}, nil
 }
 
 func parseFFmpegDuration(stderrText string) float64 {

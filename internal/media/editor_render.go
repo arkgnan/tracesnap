@@ -225,3 +225,36 @@ func (r *RecorderManager) RenderEdit(ctx context.Context, srcPath string, edl Ed
 	emit(ExportProgress{Percent: 100, Stage: "done", Mode: string(mode)})
 	return outPath, nil
 }
+
+// ExtractFilmstrip mengambil ~count thumbnail 160px dalam SATU pass FFmpeg yang hanya men-decode
+// keyframe (-skip_frame nokey) sehingga < 150 ms untuk klip 1 menit. Hasil: base64 JPEG.
+func (r *RecorderManager) ExtractFilmstrip(videoPath string, durationSec float64, count int) ([]string, error) {
+	if r.ffmpegPath == "" {
+		return nil, fmt.Errorf("FFmpeg is not available")
+	}
+	count = min(max(count, 4), 24)
+	if durationSec <= 0 {
+		durationSec = 1
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, r.ffmpegPath,
+		"-hide_banner", "-loglevel", "error",
+		"-skip_frame", "nokey",
+		"-i", videoPath,
+		"-vf", fmt.Sprintf("fps=%.6f,scale=160:-2", float64(count)/durationSec),
+		"-frames:v", strconv.Itoa(count),
+		"-q:v", "7",
+		"-f", "image2pipe", "-vcodec", "mjpeg", "pipe:1",
+	)
+	sysbin.HideConsoleWindow(cmd)
+	out, err := cmd.Output()
+	if err != nil || len(out) == 0 {
+		return nil, fmt.Errorf("failed to extract filmstrip: %v", err)
+	}
+	frames := splitMJPEGFrames(out)
+	if len(frames) == 0 {
+		return nil, fmt.Errorf("no filmstrip frames decoded")
+	}
+	return frames, nil
+}

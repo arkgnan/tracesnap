@@ -1,8 +1,11 @@
 package media
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"errors"
+	"image/jpeg"
 	"math"
 	"os"
 	"path/filepath"
@@ -116,5 +119,27 @@ func TestRenderEditRejectsInvalidEDL(t *testing.T) {
 	r := &RecorderManager{ffmpegPath: ff}
 	if _, err := r.RenderEdit(context.Background(), src, EditDecisionList{Segments: []EditSegment{seg(0, 30, 1)}}, nil); err == nil {
 		t.Fatalf("expected validation error for segment beyond source")
+	}
+}
+
+func TestExtractFilmstrip(t *testing.T) {
+	ff := requireFFmpeg(t)
+	src := makeTestClip(t, ff, 6)
+	r := &RecorderManager{ffmpegPath: ff}
+	frames, err := r.ExtractFilmstrip(src, 6, 8)
+	if err != nil {
+		t.Fatalf("ExtractFilmstrip: %v", err)
+	}
+	// fps filter boleh menghasilkan 1 frame lebih sedikit di ujung; frontend memakai panjang aktual.
+	if len(frames) < 6 || len(frames) > 8 {
+		t.Fatalf("frames = %d, want 6..8", len(frames))
+	}
+	raw, err := base64.StdEncoding.DecodeString(frames[0])
+	if err != nil {
+		t.Fatalf("decode base64: %v", err)
+	}
+	cfg, err := jpeg.DecodeConfig(bytes.NewReader(raw))
+	if err != nil || cfg.Width != 160 {
+		t.Fatalf("thumbnail must be 160px JPEG, got %+v %v", cfg, err)
 	}
 }
