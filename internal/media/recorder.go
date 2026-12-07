@@ -108,8 +108,10 @@ type RecordingStatus struct {
 }
 
 type VideoPreviewInfo struct {
-	DurationSec float64 `json:"durationSec"`
-	StreamURL   string  `json:"streamURL"`
+	DurationSec float64    `json:"durationSec"`
+	StreamURL   string     `json:"streamURL"`
+	VideoURL    string     `json:"videoURL"`
+	Probe       VideoProbe `json:"probe"`
 }
 
 type ScreencastSource interface {
@@ -971,7 +973,8 @@ func (r *RecorderManager) StopRecording() (string, error) {
 	return outPath, nil
 }
 
-// PrepareVideoPreview menyiapkan URL HTTP MJPEG stream 15 FPS dan mengembalikan durasi video
+// PrepareVideoPreview menyiapkan URL <video> (HTTP Range) + URL MJPEG fallback, serta metadata probe
+// (durasi, resolusi, fps, keyframe) untuk editor timeline.
 func (r *RecorderManager) PrepareVideoPreview(videoPath string) (VideoPreviewInfo, error) {
 	if r.ffmpegPath == "" {
 		return VideoPreviewInfo{}, fmt.Errorf("FFmpeg tidak tersedia")
@@ -980,15 +983,9 @@ func (r *RecorderManager) PrepareVideoPreview(videoPath string) (VideoPreviewInf
 		return VideoPreviewInfo{}, fmt.Errorf("file video tidak ditemukan: %w", err)
 	}
 
-	probeCmd := exec.Command(r.ffmpegPath, "-hide_banner", "-i", videoPath)
-	sysbin.HideConsoleWindow(probeCmd)
-	var probeOut bytes.Buffer
-	probeCmd.Stderr = &probeOut
-	_ = probeCmd.Run()
-
-	durationSec := parseFFmpegDuration(probeOut.String())
-	if durationSec <= 0 {
-		durationSec = 1.0
+	probe, err := r.ProbeVideo(videoPath)
+	if err != nil {
+		probe = VideoProbe{DurationSec: 1.0}
 	}
 
 	r.previewMu.Lock()
@@ -997,9 +994,12 @@ func (r *RecorderManager) PrepareVideoPreview(videoPath string) (VideoPreviewInf
 
 	r.ensurePreviewServer()
 
+	base := fmt.Sprintf("http://%s/p/%s", r.previewAddr, r.previewToken)
 	return VideoPreviewInfo{
-		DurationSec: durationSec,
-		StreamURL:   fmt.Sprintf("http://%s/p/%s/stream", r.previewAddr, r.previewToken),
+		DurationSec: probe.DurationSec,
+		StreamURL:   base + "/stream",
+		VideoURL:    fmt.Sprintf("%s/video?v=%d", base, time.Now().UnixNano()),
+		Probe:       probe,
 	}, nil
 }
 
@@ -1018,6 +1018,7 @@ func (r *RecorderManager) ensurePreviewServer() {
 		mux := http.NewServeMux()
 		mux.HandleFunc(prefix+"/stream", r.handleMJPEGStream)
 		mux.HandleFunc(prefix+"/frame", r.handleSingleFrame)
+		mux.HandleFunc(prefix+"/video", r.handleVideoFile)
 
 		srv := &http.Server{Handler: mux}
 		r.previewMu.Lock()
@@ -1049,6 +1050,52 @@ func (r *RecorderManager) ClosePreviewServer() {
 	}
 }
 
+// handleVideoFile menyajikan MP4 asli dengan HTTP Range agar <video> bisa seek instan tanpa render ulang
+// dan tanpa memuat file ke memori JS.
+func (r *RecorderManager) handleVideoFile(w http.ResponseWriter, req *http.Request) {
+	r.previewMu.RLock()
+	videoPath := r.previewFile
+	r.previewMu.RUnlock()
+	if videoPath == "" {
+		http.Error(w, "no video", http.StatusNotFound)
+		return
+	}
+	f, err := os.Open(videoPath)
+	if err != nil {
+		http.Error(w, "no video", http.StatusNotFound)
+		return
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		http.Error(w, "no video", http.StatusNotFound)
+		return
+	}
+	w.Header().Set("Content-Type", "video/mp4")
+	w.Header().Set("Cache-Control", "no-store")
+	http.ServeContent(w, req, filepath.Base(videoPath), info.ModTime(), f)
+}
+
+// buildMJPEGStreamArgs: -t membatasi stream ke akhir segmen; setpts mempercepat; pacing 15 fps di Go.
+func buildMJPEGStreamArgs(videoPath string, startSec, endSec, speed float64) []string {
+	args := []string{"-hide_banner", "-loglevel", "error", "-ss", fmt.Sprintf("%.3f", startSec)}
+	if endSec > startSec {
+		args = append(args, "-t", fmt.Sprintf("%.3f", endSec-startSec))
+	}
+	vf := "fps=15,scale=960:-2"
+	if speed > 1 {
+		vf = fmt.Sprintf("setpts=PTS/%.4f,%s", speed, vf)
+	}
+	return append(args,
+		"-i", videoPath,
+		"-vf", vf,
+		"-q:v", "6",
+		"-f", "image2pipe",
+		"-vcodec", "mjpeg",
+		"pipe:1",
+	)
+}
+
 // handleMJPEGStream men-stream video MP4 menjadi MJPEG 15 FPS langsung ke tag <img> tanpa beban RAM Base64
 func (r *RecorderManager) handleMJPEGStream(w http.ResponseWriter, req *http.Request) {
 	r.previewMu.RLock()
@@ -1060,11 +1107,18 @@ func (r *RecorderManager) handleMJPEGStream(w http.ResponseWriter, req *http.Req
 		return
 	}
 
+	q := req.URL.Query()
 	startSec := 0.0
-	if s := req.URL.Query().Get("start"); s != "" {
-		if parsed, err := strconv.ParseFloat(s, 64); err == nil && parsed >= 0 {
-			startSec = parsed
-		}
+	if parsed, err := strconv.ParseFloat(q.Get("start"), 64); err == nil && parsed >= 0 {
+		startSec = parsed
+	}
+	endSec := 0.0
+	if parsed, err := strconv.ParseFloat(q.Get("end"), 64); err == nil && parsed > startSec {
+		endSec = parsed
+	}
+	speed := 1.0
+	if parsed, err := strconv.ParseFloat(q.Get("speed"), 64); err == nil && parsed >= MinSpeed && parsed <= MaxSpeed {
+		speed = parsed
 	}
 
 	const boundary = "tracesnapmjpegboundary"
@@ -1073,18 +1127,7 @@ func (r *RecorderManager) handleMJPEGStream(w http.ResponseWriter, req *http.Req
 	w.Header().Set("Connection", "close")
 
 	ctx := req.Context()
-	// -re memastikan FFmpeg memancarkan frame sesuai kecepatan waktu nyata (15 FPS)
-	cmd := exec.CommandContext(ctx, r.ffmpegPath,
-		"-hide_banner", "-loglevel", "error",
-		"-re",
-		"-ss", fmt.Sprintf("%.3f", startSec),
-		"-i", videoPath,
-		"-vf", "fps=15,scale=960:-2",
-		"-q:v", "6",
-		"-f", "image2pipe",
-		"-vcodec", "mjpeg",
-		"pipe:1",
-	)
+	cmd := exec.CommandContext(ctx, r.ffmpegPath, buildMJPEGStreamArgs(videoPath, startSec, endSec, speed)...)
 	sysbin.HideConsoleWindow(cmd)
 
 	stdout, err := cmd.StdoutPipe()
@@ -1100,6 +1143,9 @@ func (r *RecorderManager) handleMJPEGStream(w http.ResponseWriter, req *http.Req
 	}()
 
 	flusher, _ := w.(http.Flusher)
+	// Pacing 15 fps di Go (menggantikan -re) agar speed > 1x tetap real-time dan tidak bergantung -readrate.
+	const frameInterval = time.Second / 15
+	nextAt := time.Now()
 	buf := make([]byte, 32*1024)
 	var acc []byte
 
@@ -1122,6 +1168,15 @@ func (r *RecorderManager) handleMJPEGStream(w http.ResponseWriter, req *http.Req
 				}
 				frameEnd := eoi + 4
 				frame := acc[:frameEnd]
+
+				if wait := time.Until(nextAt); wait > 0 {
+					select {
+					case <-ctx.Done():
+						return
+					case <-time.After(wait):
+					}
+				}
+				nextAt = nextAt.Add(frameInterval)
 
 				header := fmt.Sprintf("--%s\r\nContent-Type: image/jpeg\r\nContent-Length: %d\r\n\r\n", boundary, len(frame))
 				if _, err := io.WriteString(w, header); err != nil {
