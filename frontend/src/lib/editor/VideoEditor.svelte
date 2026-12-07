@@ -10,7 +10,6 @@
     deleteSegment,
     isIdentity,
     locate,
-    predictExportMode,
     removeOverlay,
     setSpeed,
     splitAt,
@@ -43,14 +42,15 @@
 
   const TEXT_COLORS = ["#FFFFFF", "#F43F5E", "#F59E0B", "#22C55E", "#38BDF8", "#0F172A"];
   const BG_OPTIONS = [
-    { value: "#0F172A", label: "Dark box" },
-    { value: "#FFFFFF", label: "Light box" },
-    { value: "#F59E0B", label: "Amber box" },
-    { value: "transparent", label: "No box" },
+    { value: "#0F172A", label: "Dark" },
+    { value: "#FFFFFF", label: "Light" },
+    { value: "#F59E0B", label: "Amber" },
+    { value: "transparent", label: "None" },
   ];
   const btn =
-    "px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer";
-  const btnActive = "px-2 py-1 rounded bg-amber-500 text-slate-950 font-bold border border-amber-400 cursor-pointer";
+    "px-1.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer shrink-0 whitespace-nowrap";
+  const btnActive =
+    "px-1.5 py-1 rounded bg-amber-500 text-slate-950 font-bold border border-amber-400 cursor-pointer shrink-0 whitespace-nowrap";
 
   let sourceDuration = $derived(info.durationSec || 1);
   let keyframes = $derived(info.probe?.keyframes ?? []);
@@ -70,7 +70,6 @@
   let playing = $state(false);
   let selectedSegId = $state("");
   let selectedOverlayId = $state("");
-  let snapToKeyframes = $state(true);
   let jumpText = $state("");
   let playerMode = $state<"video" | "mjpeg">(untrack(() => (canPlayMp4(info.preferMJPEG) ? "video" : "mjpeg")));
   let mjpegSrc = $state("");
@@ -84,7 +83,6 @@
   let lastRender: { key: string; path: string } | null = null;
   let player: EdlPlayer | null = null;
 
-  let exportMode = $derived(predictExportMode(edit, sourceDuration, keyframes));
   let selectedOverlay = $derived(view.overlays.find((o) => o.id === selectedOverlayId) ?? null);
   let currentSpeed = $derived(
     (view.segments.find((s) => s.id === selectedSegId) ?? locate(view, playhead)?.segment)?.speed ?? 1,
@@ -148,7 +146,7 @@
   }
 
   function doSplit() {
-    apply(splitAt(edit, playhead, keyframes, snapToKeyframes));
+    apply(splitAt(edit, playhead, keyframes, true));
   }
 
   function doDelete() {
@@ -325,17 +323,18 @@
     {/if}
   </div>
 
-  <div class="flex flex-wrap items-center gap-1.5 bg-slate-900 border border-slate-800 rounded-lg px-2 py-1.5 text-xs shrink-0">
+  <div class="flex flex-nowrap items-center gap-1 bg-slate-900 border border-slate-800 rounded-lg px-2 py-1.5 text-[11px] shrink-0 overflow-x-auto">
     <button
-      class="px-3 py-1 rounded bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold cursor-pointer"
+      class="px-2.5 py-1 rounded bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold cursor-pointer shrink-0"
       onclick={togglePlay}
       title="Play / Pause (Space)"
+      aria-label={playing ? "Pause" : "Play"}
     >
-      {playing ? "⏸ Pause" : "▶ Play"}
+      {playing ? "⏸" : "▶"}
     </button>
-    <span class="font-mono text-slate-300 px-1">{formatTime(playhead)} / {formatTime(total)}</span>
+    <span class="font-mono text-slate-300 px-1 shrink-0 whitespace-nowrap">{formatTime(playhead)} / {formatTime(total)}</span>
     <input
-      class="w-16 bg-slate-950 border border-slate-700 rounded px-1.5 py-1 font-mono text-slate-200"
+      class="w-12 shrink-0 bg-slate-950 border border-slate-700 rounded px-1.5 py-1 font-mono text-slate-200"
       placeholder="0:20"
       title="Jump to time (seconds or m:ss), Enter"
       bind:value={jumpText}
@@ -343,57 +342,50 @@
         if (e.key === "Enter") jump();
       }}
     />
-    <span class="w-px h-5 bg-slate-700 mx-1"></span>
+    <span class="w-px h-4 bg-slate-700 mx-0.5 shrink-0"></span>
     <button class={btn} onclick={doSplit} title="Split at playhead (S)">✂ Split</button>
     <button
       class={btn}
       onclick={doDelete}
       disabled={!selectedOverlayId && edit.segments.length <= 1}
-      title="Delete selected segment or text (Del)">🗑 Delete</button
+      title="Delete selected segment or text (Del)"
+      aria-label="Delete">🗑</button
     >
-    <span class="text-slate-500 ml-1">Speed</span>
-    {#each SPEED_PRESETS as sp}
-      <button class={currentSpeed === sp ? btnActive : btn} onclick={() => doSpeed(sp)}>{sp}×</button>
-    {/each}
+    <div class="inline-flex items-center gap-0.5 shrink-0" title="Playback speed">
+      {#each SPEED_PRESETS as sp}
+        <button class={currentSpeed === sp ? btnActive : btn} onclick={() => doSpeed(sp)}>{sp}×</button>
+      {/each}
+    </div>
     <button class={btn} onclick={doAddText} title="Add text at playhead (T)">T+ Text</button>
-    <span class="w-px h-5 bg-slate-700 mx-1"></span>
-    <button class={btn} onclick={() => stepHistory(undo)} disabled={history.past.length === 0} title="Undo (Ctrl+Z)">↶</button>
-    <button class={btn} onclick={() => stepHistory(redo)} disabled={history.future.length === 0} title="Redo (Ctrl+Shift+Z)">↷</button>
-    <button class={btn} onclick={() => apply(createInitialState(sourceDuration))} disabled={isIdentity(edit, sourceDuration)}
-      >Reset</button
-    >
-    <label class="ml-auto flex items-center gap-1 text-slate-400" title="Cuts on keyframes allow instant export without re-encoding">
-      <input type="checkbox" bind:checked={snapToKeyframes} /> Snap cuts to keyframes
-    </label>
-    <span
-      class="px-2 py-0.5 rounded {exportMode === 'reencode'
-        ? 'bg-amber-900/60 text-amber-300'
-        : 'bg-emerald-900/60 text-emerald-300'}"
-    >
-      {exportMode === "identity" ? "Original" : exportMode === "copy" ? "⚡ Fast export" : "Re-encode export"}
-    </span>
+    <div class="ml-auto inline-flex items-center gap-1 shrink-0 pl-1 border-l border-slate-700">
+      <button class={btn} onclick={() => stepHistory(undo)} disabled={history.past.length === 0} title="Undo (Ctrl+Z)">↶</button>
+      <button class={btn} onclick={() => stepHistory(redo)} disabled={history.future.length === 0} title="Redo (Ctrl+Shift+Z)">↷</button>
+      <button class={btn} onclick={() => apply(createInitialState(sourceDuration))} disabled={isIdentity(edit, sourceDuration)}
+        >Reset</button
+      >
+    </div>
   </div>
 
   {#if selectedOverlay}
     {@const o = selectedOverlay}
-    <div class="flex flex-wrap items-center gap-2 bg-slate-900 border border-violet-800/60 rounded-lg px-2 py-1.5 text-xs shrink-0">
-      <span class="text-violet-300 font-semibold">Text</span>
+    <div class="flex flex-nowrap items-center gap-1.5 bg-slate-900 border border-violet-800/60 rounded-lg px-2 py-1.5 text-[11px] shrink-0 overflow-x-auto">
+      <span class="text-violet-300 font-semibold shrink-0">Text</span>
       <input
-        class="flex-1 min-w-[160px] bg-slate-950 border border-slate-700 rounded px-2 py-1 text-slate-100"
+        class="flex-1 min-w-[100px] bg-slate-950 border border-slate-700 rounded px-2 py-1 text-slate-100"
         value={o.text}
         maxlength="120"
         onchange={(e) => apply(updateOverlay(edit, o.id, { text: e.currentTarget.value.trim() || o.text }))}
       />
       {#each TEXT_COLORS as c}
         <button
-          class="w-5 h-5 rounded border cursor-pointer {o.color === c ? 'border-sky-400 ring-1 ring-sky-400' : 'border-slate-600'}"
+          class="w-4 h-4 rounded border cursor-pointer shrink-0 {o.color === c ? 'border-sky-400 ring-1 ring-sky-400' : 'border-slate-600'}"
           style:background={c}
           aria-label="Text color {c}"
           onclick={() => apply(updateOverlay(edit, o.id, { color: c }))}
         ></button>
       {/each}
       <select
-        class="bg-slate-950 border border-slate-700 rounded px-1.5 py-1 text-slate-200"
+        class="bg-slate-950 border border-slate-700 rounded px-1.5 py-1 text-slate-200 shrink-0"
         value={o.bgColor}
         onchange={(e) => apply(updateOverlay(edit, o.id, { bgColor: e.currentTarget.value }))}
       >
@@ -401,9 +393,10 @@
           <option value={b.value}>{b.label}</option>
         {/each}
       </select>
-      <label class="flex items-center gap-1 text-slate-400">
+      <label class="flex items-center gap-1 text-slate-400 shrink-0">
         Size
         <input
+          class="w-16"
           type="range"
           min="0.025"
           max="0.09"
@@ -412,13 +405,15 @@
           onchange={(e) => apply(updateOverlay(edit, o.id, { fontScale: Number(e.currentTarget.value) }))}
         />
       </label>
-      <span class="font-mono text-slate-400">{formatTime(o.start)}–{formatTime(o.end)}</span>
+      <span class="font-mono text-slate-400 shrink-0 whitespace-nowrap">{formatTime(o.start)}–{formatTime(o.end)}</span>
       <button
         class={btn}
+        title="Delete text"
+        aria-label="Delete text"
         onclick={() => {
           apply(removeOverlay(edit, o.id));
           selectedOverlayId = "";
-        }}>Delete text</button
+        }}>🗑</button
       >
     </div>
   {/if}
