@@ -954,7 +954,7 @@
       domPatchText:
         opts.includeDOMDiff && domDiff?.hasChanges ? domDiff.diffText : "",
       replaySummary: attachedReplaySummary,
-      appVersion: storeInfo?.appVersion ?? "0.1.3",
+      appVersion: storeInfo?.appVersion ?? "0.1.4",
     };
   }
 

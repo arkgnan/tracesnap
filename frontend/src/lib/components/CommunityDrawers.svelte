@@ -526,6 +526,22 @@
                         Portable Mode across Windows, Linux AppImage, and macOS.
                     </p>
                 </div>
+
+                <div
+                    class="bg-slate-950 border border-slate-800 rounded-lg p-3.5 flex flex-col gap-2"
+                >
+                    <div class="font-semibold text-amber-400">
+                        4. In-App Lightweight Video Editor
+                    </div>
+                    <p class="text-slate-300 leading-relaxed">
+                        Trim, split, delete, reorder segments, speed up clips
+                        (<code class="text-amber-300">1.5×/2×/4×</code>), and add
+                        WYSIWYG text notes directly in the recording preview with
+                        undo/redo before exporting a compact
+                        <code class="text-amber-300">.mp4</code> or Bug Report
+                        bundle.
+                    </p>
+                </div>
             </div>
 
             <div class="px-4 py-3 border-t border-slate-800 bg-slate-900">
