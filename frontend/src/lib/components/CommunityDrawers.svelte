@@ -39,10 +39,10 @@
     let suggestionSubmitted = $state(false);
 
     const fallbackRoadmap: community.RoadmapItem[] = [
-        // --- VERSION 1.1+ (Near-Term Implementation Priority) ---
+        // --- UP NEXT (Near-Term Implementation Priority) ---
         {
             id: "gh-1",
-            versionGroup: "v1.1+",
+            versionGroup: "up-next",
             title: "Side-by-Side Dual Browser View",
             desc: "Display and control two browser engines simultaneously (Chromium on the left & Firefox on the right) in a single testing canvas to instantly validate cross-engine rendering differences.",
             status: "Up Next",
@@ -53,7 +53,7 @@
         },
         {
             id: "gh-2",
-            versionGroup: "v1.1+",
+            versionGroup: "up-next",
             title: "In-App Lightweight Video Editor (Trim, Cut, Speed Up & Delete)",
             desc: "Lightweight timeline editor inside the video preview to trim, split/cut segments, delete unwanted middle sections, and speed up specific clips before exporting MP4.",
             status: "Up Next",
@@ -64,7 +64,7 @@
         },
         {
             id: "gh-3",
-            versionGroup: "v1.1+",
+            versionGroup: "up-next",
             title: "Direct Issue Tracker Integration (Jira, Linear, GitHub)",
             desc: "Export full bug reports along with screenshots, videos, and telemetry logs directly to Jira Cloud, Linear, and GitHub Issues REST APIs using a local Personal Access Token.",
             status: "Up Next",
@@ -73,10 +73,21 @@
             githubUrl: `${GITHUB_REPO_URL}/issues/3`,
             fromGithub: false,
         },
-        // --- VERSION 1.2+ (Apple Ecosystem & iPhone Real Device Testing) ---
+        {
+            id: "gh-6",
+            versionGroup: "up-next",
+            title: "Smart DOM Search Bar (Human-Friendly Element Finder)",
+            desc: "Search elements without CSS selector syntax—matches button/link text, placeholder, name, id, and even input[type='hidden'] (CSRF tokens) to complement the Point-and-Click Picker.",
+            status: "Up Next",
+            baseVotes: 0,
+            githubIssueNumber: 6,
+            githubUrl: `${GITHUB_REPO_URL}/issues/6`,
+            fromGithub: false,
+        },
+        // --- PLANNED (Apple Ecosystem & iPhone Real Device Testing) ---
         {
             id: "gh-4",
-            versionGroup: "v1.2+",
+            versionGroup: "planned",
             title: "Cross-OS iPhone Real Device Bridge (Windows, Linux & macOS)",
             desc: "Uses usbmuxd, libimobiledevice (ideviceinfo, idevicescreenshot, iproxy), and WebKit Inspector Protocol (WIP) without requiring a Mac.",
             status: "Planned",
@@ -87,24 +98,13 @@
         },
         {
             id: "gh-5",
-            versionGroup: "v1.2+",
+            versionGroup: "planned",
             title: "Agentless iOS Safari Inspection (Silent Mode)",
             desc: "Simply enable Web Inspector on iPhone to monitor Console Logs, Failed Network 4xx/5xx, Edit & Resend, Live DOM/CSS Editor, Slow Network, and Screenshot Annotator.",
             status: "Planned",
             baseVotes: 0,
             githubIssueNumber: 5,
             githubUrl: `${GITHUB_REPO_URL}/issues/5`,
-            fromGithub: false,
-        },
-        {
-            id: "gh-6",
-            versionGroup: "v1.2+",
-            title: "Smart DOM Search Bar (Human-Friendly Element Finder)",
-            desc: "Search elements without CSS selector syntax—matches button/link text, placeholder, name, id, and even input[type='hidden'] (CSRF tokens) to complement the Point-and-Click Picker.",
-            status: "Planned",
-            baseVotes: 0,
-            githubIssueNumber: 6,
-            githubUrl: `${GITHUB_REPO_URL}/issues/6`,
             fromGithub: false,
         },
     ];
@@ -141,14 +141,38 @@
         remoteItems.length > 0 ? remoteItems : fallbackRoadmap,
     );
 
-    let v11Items = $derived(
-        [...customSuggestions, ...activeCatalog].filter(
-            (i) => i.versionGroup === "v1.1+",
+    function totalVotes(item: community.RoadmapItem): number {
+        return item.baseVotes + (votedIds.includes(item.id) ? 1 : 0);
+    }
+
+    function sortByVotesDesc(
+        list: community.RoadmapItem[],
+    ): community.RoadmapItem[] {
+        return [...list].sort((a, b) => {
+            const diff = totalVotes(b) - totalVotes(a);
+            if (diff !== 0) return diff;
+            const aNum = a.githubIssueNumber || Number.MAX_SAFE_INTEGER;
+            const bNum = b.githubIssueNumber || Number.MAX_SAFE_INTEGER;
+            return aNum - bNum;
+        });
+    }
+
+    let upNextItems = $derived(
+        sortByVotesDesc(
+            [...customSuggestions, ...activeCatalog].filter(
+                (i) =>
+                    i.versionGroup === "up-next" || i.versionGroup === "v1.1+",
+            ),
         ),
     );
 
-    let v12Items = $derived(
-        activeCatalog.filter((i) => i.versionGroup === "v1.2+"),
+    let plannedItems = $derived(
+        sortByVotesDesc(
+            activeCatalog.filter(
+                (i) =>
+                    i.versionGroup === "planned" || i.versionGroup === "v1.2+",
+            ),
+        ),
     );
 
     function handleSendSuggestionToGitHub() {
@@ -160,7 +184,7 @@
         customSuggestions = [
             {
                 id: `user-${Date.now()}`,
-                versionGroup: "v1.1+",
+                versionGroup: "up-next",
                 title,
                 desc,
                 status: "Up Next",
@@ -172,7 +196,7 @@
             ...customSuggestions,
         ];
 
-        const issueURL = `${GITHUB_REPO_URL}/issues/new?labels=roadmap,feature-request&title=${encodeURIComponent(
+        const issueURL = `${GITHUB_REPO_URL}/issues/new?labels=roadmap,up%20next&title=${encodeURIComponent(
             `[Feature Request] ${title}`,
         )}&body=${encodeURIComponent(
             `### Feature Request Description\n${desc}\n\n---\n*Submitted from TraceSnap v${appVersion}*`,
@@ -242,8 +266,7 @@
                         </button>
                     </div>
                     <p class="text-[11px] text-slate-400">
-                        v1.1+ & v1.2+ Roadmap • Upvotes & suggestions linked to
-                        GitHub Issues
+                        Up Next &amp; Planned Roadmap • Sorted by highest votes • Linked to GitHub Issues
                     </p>
                 </div>
                 <button
@@ -304,15 +327,15 @@
                     </div>
                 </div>
 
-                <!-- GROUP 1: Version 1.1+ -->
+                <!-- GROUP 1: Up Next -->
                 <div class="flex flex-col gap-2">
                     <span
                         class="text-[11px] font-bold uppercase tracking-wider text-sky-400"
                     >
-                        Version 1.1+ (Near-Term Priority)
+                        Up Next
                     </span>
 
-                    {#each v11Items as item (item.id)}
+                    {#each upNextItems as item (item.id)}
                         {@const voted = votedIds.includes(item.id)}
                         <div
                             class="bg-slate-950/90 border border-slate-800 rounded-lg p-3 flex items-start justify-between gap-3"
@@ -364,15 +387,15 @@
                     {/each}
                 </div>
 
-                <!-- GROUP 2: Version 1.2+ -->
+                <!-- GROUP 2: Planned -->
                 <div class="flex flex-col gap-2 pt-1">
                     <span
                         class="text-[11px] font-bold uppercase tracking-wider text-indigo-400"
                     >
-                        Version 1.2+ (Apple Ecosystem & iPhone Testing)
+                        Planned
                     </span>
 
-                    {#each v12Items as item (item.id)}
+                    {#each plannedItems as item (item.id)}
                         {@const voted = votedIds.includes(item.id)}
                         <div
                             class="bg-slate-950/90 border border-slate-800 rounded-lg p-3 flex items-start justify-between gap-3"
@@ -483,9 +506,10 @@
                     <p class="text-slate-300 leading-relaxed">
                         Annotate screenshots with a 280px Bug Report sidebar to
                         copy Image + Markdown simultaneously or export a
-                        <code class="text-emerald-300">.zip</code> bundle
-                        (HAR trace + DOM diff), alongside granular Replay
-                        headers/params and <code class="text-emerald-300">Copy as cURL</code>.
+                        <code class="text-emerald-300">.zip</code> bundle (HAR
+                        trace + DOM diff), alongside granular Replay
+                        headers/params and
+                        <code class="text-emerald-300">Copy as cURL</code>.
                     </p>
                 </div>
 

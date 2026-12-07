@@ -93,26 +93,44 @@ func FetchGitHubRoadmap(repo string) ([]RoadmapItem, error) {
 		return nil, err
 	}
 
+	items := classifyAndSortRoadmap(issues)
+
+	if etag := resp.Header.Get("ETag"); etag != "" {
+		roadmapMu.Lock()
+		cachedRepo = repo
+		cachedETag = etag
+		cachedItems = make([]RoadmapItem, len(items))
+		copy(cachedItems, items)
+		roadmapMu.Unlock()
+	}
+
+	return items, nil
+}
+
+func classifyAndSortRoadmap(issues []ghIssue) []RoadmapItem {
 	items := make([]RoadmapItem, 0, len(issues))
 	for _, iss := range issues {
 		if iss.PullRequest != nil {
 			continue
 		}
 
-		verGroup := "v1.1+"
+		verGroup := "up-next"
 		status := "Up Next"
-		if iss.State == "closed" {
-			status = "Completed"
-		}
 
 		for _, lbl := range iss.Labels {
-			name := strings.ToLower(lbl.Name)
-			if strings.Contains(name, "1.2") {
-				verGroup = "v1.2+"
-				if iss.State != "closed" {
-					status = "Planned"
-				}
+			name := strings.ToLower(strings.TrimSpace(lbl.Name))
+			switch {
+			case name == "planned" || strings.Contains(name, "planned") || strings.Contains(name, "1.2"):
+				verGroup = "planned"
+				status = "Planned"
+			case name == "up next" || name == "up-next" || strings.Contains(name, "up next") || strings.Contains(name, "1.1"):
+				verGroup = "up-next"
+				status = "Up Next"
 			}
+		}
+
+		if iss.State == "closed" {
+			status = "Completed"
 		}
 
 		cleanTitle := strings.TrimSpace(strings.TrimPrefix(iss.Title, "[Feature Request]"))
@@ -135,17 +153,11 @@ func FetchGitHubRoadmap(repo string) ([]RoadmapItem, error) {
 	}
 
 	sort.Slice(items, func(i, j int) bool {
+		if items[i].BaseVotes != items[j].BaseVotes {
+			return items[i].BaseVotes > items[j].BaseVotes
+		}
 		return items[i].GitHubIssueNumber < items[j].GitHubIssueNumber
 	})
 
-	if etag := resp.Header.Get("ETag"); etag != "" {
-		roadmapMu.Lock()
-		cachedRepo = repo
-		cachedETag = etag
-		cachedItems = make([]RoadmapItem, len(items))
-		copy(cachedItems, items)
-		roadmapMu.Unlock()
-	}
-
-	return items, nil
+	return items
 }
