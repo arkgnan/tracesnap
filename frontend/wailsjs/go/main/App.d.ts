@@ -10,6 +10,8 @@ import {desktop} from '../models';
 
 export function CancelDOMPicker():Promise<void>;
 
+export function CancelEditedRender():Promise<void>;
+
 export function CaptureScreenshot():Promise<string>;
 
 export function ChooseDirectoryDialog(arg1:string):Promise<string>;
@@ -58,6 +60,8 @@ export function GetRecordingStatus():Promise<media.RecordingStatus>;
 
 export function GetSystemStatus():Promise<sysbin.EnvironmentStatus>;
 
+export function GetVideoFilmstrip(arg1:string,arg2:number,arg3:number):Promise<Array<string>>;
+
 export function GetVideoPreview(arg1:string):Promise<media.VideoPreviewInfo>;
 
 export function LaunchDesktopSession(arg1:desktop.BrowserInfo,arg2:string):Promise<protocol.TargetInfo>;
@@ -65,6 +69,8 @@ export function LaunchDesktopSession(arg1:desktop.BrowserInfo,arg2:string):Promi
 export function MarkWhatsNewSeen():Promise<void>;
 
 export function RemoveDOMAttribute(arg1:string):Promise<protocol.DOMElementState>;
+
+export function RenderEditedRecording(arg1:string,arg2:media.EditDecisionList):Promise<string>;
 
 export function ReplayFailedRequest(arg1:protocol.ReplayRequest):Promise<protocol.ReplayResponse>;
 
