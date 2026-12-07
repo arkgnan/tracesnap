@@ -303,6 +303,79 @@ export namespace media {
 	        this.appVersion = source["appVersion"];
 	    }
 	}
+	export class TextOverlay {
+	    id: string;
+	    start: number;
+	    end: number;
+	    x: number;
+	    y: number;
+	    pngBase64: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new TextOverlay(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.start = source["start"];
+	        this.end = source["end"];
+	        this.x = source["x"];
+	        this.y = source["y"];
+	        this.pngBase64 = source["pngBase64"];
+	    }
+	}
+	export class EditSegment {
+	    id: string;
+	    srcStart: number;
+	    srcEnd: number;
+	    speed: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new EditSegment(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.srcStart = source["srcStart"];
+	        this.srcEnd = source["srcEnd"];
+	        this.speed = source["speed"];
+	    }
+	}
+	export class EditDecisionList {
+	    segments: EditSegment[];
+	    overlays: TextOverlay[];
+	
+	    static createFrom(source: any = {}) {
+	        return new EditDecisionList(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.segments = this.convertValues(source["segments"], EditSegment);
+	        this.overlays = this.convertValues(source["overlays"], TextOverlay);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	
 	export class EncoderInfo {
 	    codec: string;
 	    label: string;
@@ -365,9 +438,35 @@ export namespace media {
 	        this.stayAwake = source["stayAwake"];
 	    }
 	}
+	
+	export class VideoProbe {
+	    durationSec: number;
+	    width: number;
+	    height: number;
+	    fps: number;
+	    bitrateKbps: number;
+	    keyframes: number[];
+	
+	    static createFrom(source: any = {}) {
+	        return new VideoProbe(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.durationSec = source["durationSec"];
+	        this.width = source["width"];
+	        this.height = source["height"];
+	        this.fps = source["fps"];
+	        this.bitrateKbps = source["bitrateKbps"];
+	        this.keyframes = source["keyframes"];
+	    }
+	}
 	export class VideoPreviewInfo {
 	    durationSec: number;
 	    streamURL: string;
+	    videoURL: string;
+	    preferMJPEG: boolean;
+	    probe: VideoProbe;
 	
 	    static createFrom(source: any = {}) {
 	        return new VideoPreviewInfo(source);
@@ -377,7 +476,28 @@ export namespace media {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.durationSec = source["durationSec"];
 	        this.streamURL = source["streamURL"];
+	        this.videoURL = source["videoURL"];
+	        this.preferMJPEG = source["preferMJPEG"];
+	        this.probe = this.convertValues(source["probe"], VideoProbe);
 	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
 	}
 
 }

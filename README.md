@@ -8,6 +8,7 @@
 * **Zero-Config Local Tunneling:** Forward local ports (`localhost:3000`, `8000`, `5173`) and `.test` virtual hosts (Laravel Herd / Valet) directly to Android devices via `adb reverse`.
 * **Showcase Mode & Wireless ADB QR:** *Always-on-top* phone screen mirroring via `scrcpy` and Android 11+ Wi-Fi pairing with QR Code scanning.
 * **Hardware-Accelerated Screen Recording:** Desktop screen recording (including Wayland ScreenCast Portal + PipeWire support) and Android recording using VA-API, NVENC, QuickSync, or VideoToolbox.
+* **In-App Video Editor:** Trim, split, delete, reorder, per-segment speed-up (1.5×/2×/4×) and text labels on recordings with instant, render-free preview. Export runs FFmpeg once — lossless stream copy when cuts land on keyframes, otherwise a single hardware-accelerated pass.
 * **Live Telemetry & Interactive Debugging:**
   * Virtualized Console Logs & Failed Network Requests (`4xx`/`5xx`) with **Edit & Resend Request** (CORS bypass or via browser context).
   * **Point-and-Click DOM Inspector** with DOM Diff tracking and Reset Element.

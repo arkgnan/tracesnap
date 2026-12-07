@@ -54,7 +54,7 @@
   } from "../wailsjs/go/main/App";
   import { EventsOn } from "../wailsjs/runtime/runtime";
   import { config } from "../wailsjs/go/models";
-  import type { adb, desktop, protocol, sysbin } from "../wailsjs/go/models";
+  import type { adb, desktop, media, protocol, sysbin } from "../wailsjs/go/models";
   import {
     parseUserAgentSummary,
     type ConsoleEntry,
@@ -66,6 +66,8 @@
   import DropdownSelect from "./lib/components/DropdownSelect.svelte";
   import ScreenshotAnnotator from "./lib/annotator/ScreenshotAnnotator.svelte";
   import ExportSidebar from "./lib/annotator/ExportSidebar.svelte";
+  import VideoEditor from "./lib/editor/VideoEditor.svelte";
+  import type { EditState } from "./lib/editor/edl";
   import RequestResendModal from "./lib/components/RequestResendModal.svelte";
   import TopControlBar from "./lib/components/TopControlBar.svelte";
   import MetadataStrip from "./lib/components/MetadataStrip.svelte";
@@ -309,14 +311,13 @@
         ] as const);
 
   let previewVideoPath = $state<string | null>(null);
-  let previewStreamBase = $state<string>("");
-  let previewImgSrc = $state<string>("");
+  let previewInfo = $state.raw<media.VideoPreviewInfo | null>(null);
   let videoDurationSec = $state<number>(0);
-  let currentSec = $state<number>(0);
-  let isPlayingPreview = $state<boolean>(false);
   let videoSavedPath = $state<string>("");
-  let previewClockTimer: ReturnType<typeof setInterval> | null = null;
-  let scrubDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+  let renderingVideo = $state<boolean>(false);
+  let videoEditorRef = $state<{ ensureRendered: () => Promise<string> } | null>(null);
+  // Edit per rekaman dipertahankan selama app berjalan (buka-tutup modal tidak menghapus edit).
+  const recordingEditStates = new Map<string, EditState>();
 
   let recordingPreset = $state<string>(defaultRecordingPreset);
   let activeEncoderLabel = $state<string>("");
@@ -331,77 +332,6 @@
     { value: "default", label: "Default Browser" },
     { value: "none", label: "Do Not Open" },
   ] as const;
-
-  function stopPreviewClock() {
-    isPlayingPreview = false;
-    if (previewClockTimer) {
-      clearInterval(previewClockTimer);
-      previewClockTimer = null;
-    }
-    if (scrubDebounceTimer) {
-      clearTimeout(scrubDebounceTimer);
-      scrubDebounceTimer = null;
-    }
-  }
-
-  function startPreviewPlayback(fromSec = currentSec) {
-    if (!previewStreamBase) return;
-    stopPreviewClock();
-    if (fromSec >= videoDurationSec - 0.1) {
-      fromSec = 0;
-    }
-    currentSec = fromSec;
-    isPlayingPreview = true;
-    previewImgSrc = `${previewStreamBase}/stream?start=${fromSec.toFixed(2)}&t=${Date.now()}`;
-
-    const startedWall = Date.now();
-    const baseOffset = fromSec;
-    previewClockTimer = setInterval(() => {
-      const elapsed = (Date.now() - startedWall) / 1000;
-      const next = baseOffset + elapsed;
-      if (next >= videoDurationSec) {
-        currentSec = videoDurationSec;
-        pausePreviewPlayback();
-      } else {
-        currentSec = next;
-      }
-    }, 100);
-  }
-
-  function pausePreviewPlayback() {
-    stopPreviewClock();
-    if (previewStreamBase) {
-      const safeAt = Math.min(currentSec, Math.max(0, videoDurationSec - 0.15));
-      previewImgSrc = `${previewStreamBase}/frame?at=${safeAt.toFixed(2)}&t=${Date.now()}`;
-    }
-  }
-
-  function handleScrubInput() {
-    isPlayingPreview = false;
-    if (previewClockTimer) {
-      clearInterval(previewClockTimer);
-      previewClockTimer = null;
-    }
-    if (scrubDebounceTimer) clearTimeout(scrubDebounceTimer);
-    scrubDebounceTimer = setTimeout(() => {
-      scrubDebounceTimer = null;
-      if (previewStreamBase) {
-        const safeAt = Math.min(
-          currentSec,
-          Math.max(0, videoDurationSec - 0.15),
-        );
-        previewImgSrc = `${previewStreamBase}/frame?at=${safeAt.toFixed(2)}&t=${Date.now()}`;
-      }
-    }, 80);
-  }
-
-  function togglePreviewPlayback() {
-    if (isPlayingPreview) {
-      pausePreviewPlayback();
-    } else {
-      startPreviewPlayback(currentSec);
-    }
-  }
 
   async function handleStartRecord(mode: "desktop" | "mobile", serial = "") {
     errorMessage = "";
@@ -420,11 +350,8 @@
   }
 
   function closeVideoPreview() {
-    stopPreviewClock();
-    previewImgSrc = "";
-    previewStreamBase = "";
+    previewInfo = null;
     previewVideoPath = null;
-    currentSec = 0;
     videoSavedPath = "";
   }
 
@@ -445,8 +372,7 @@
         previewVideoPath = out;
         const prev = await GetVideoPreview(out);
         videoDurationSec = prev.durationSec || 1;
-        previewStreamBase = prev.streamURL.replace(/\/stream$/, "");
-        currentSec = 0;
+        previewInfo = prev;
         const presetLabel =
           recordingPresets.find((p) => p.value === recordingPreset)?.label ||
           recordingPreset;
@@ -464,7 +390,6 @@
         0,
         MAX_SESSION_CAPTURES,
       );
-        startPreviewPlayback(0);
       }
     } catch (err: any) {
       isRecording = false;
@@ -474,11 +399,30 @@
     }
   }
 
+  /** Render edit (bila ada) lalu kembalikan path MP4 final; "" bila dibatalkan/gagal. */
+  async function resolveRecordingForExport(): Promise<string> {
+    if (!previewVideoPath) return "";
+    if (!videoEditorRef) return previewVideoPath;
+    renderingVideo = true;
+    try {
+      return await videoEditorRef.ensureRendered();
+    } catch (err: any) {
+      if (!String(err).includes("render cancelled")) {
+        errorMessage = `Failed to export edited video: ${err}`;
+      }
+      return "";
+    } finally {
+      renderingVideo = false;
+    }
+  }
+
   async function handleSaveRecording() {
     if (!previewVideoPath) return;
     errorMessage = "";
+    const path = await resolveRecordingForExport();
+    if (!path) return;
     try {
-      const saved = await SaveRecordingFile(previewVideoPath);
+      const saved = await SaveRecordingFile(path);
       if (saved) {
         videoSavedPath = saved;
       }
@@ -945,9 +889,7 @@
         previewVideoPath = cap.videoPath;
         const prev = await GetVideoPreview(cap.videoPath);
         videoDurationSec = prev.durationSec || cap.durationSec || 1;
-        previewStreamBase = prev.streamURL.replace(/\/stream$/, "");
-        currentSec = 0;
-        startPreviewPlayback(0);
+        previewInfo = prev;
       } catch (err: any) {
         errorMessage = `Failed to open recording preview: ${err}`;
       }
@@ -1012,7 +954,7 @@
       domPatchText:
         opts.includeDOMDiff && domDiff?.hasChanges ? domDiff.diffText : "",
       replaySummary: attachedReplaySummary,
-      appVersion: storeInfo?.appVersion ?? "0.1.3",
+      appVersion: storeInfo?.appVersion ?? "0.1.4",
     };
   }
 
@@ -1379,7 +1321,6 @@
 
     return () => {
       window.removeEventListener("keydown", handleGlobalShortcuts);
-      stopPreviewClock();
       if (recordingTimer) clearInterval(recordingTimer);
       if (telemetryRafId !== null) cancelAnimationFrame(telemetryRafId);
       offConsole();
@@ -2201,8 +2142,8 @@
   </div>
 {/if}
 
-<!-- Video Recording Preview + 280px Bug Report Export Sidebar Modal -->
-{#if previewVideoPath && previewImgSrc}
+<!-- Video Recording Editor + 280px Bug Report Export Sidebar Modal -->
+{#if previewVideoPath && previewInfo}
   <div
     class="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-4"
   >
@@ -2214,7 +2155,7 @@
       >
         <div class="text-left min-w-0">
           <h3 class="text-sm font-semibold text-slate-100">
-            Screen Recording Preview &amp; Bug Report Builder
+            Screen Recording Editor &amp; Bug Report Builder
           </h3>
           <p class="text-xs text-slate-400 truncate max-w-2xl">
             {activeEncoderLabel} • Duration: {videoDurationSec.toFixed(1)}s •
@@ -2233,46 +2174,18 @@
       <div
         class="flex-1 flex flex-col md:flex-row overflow-y-auto md:overflow-hidden bg-slate-950/95 min-h-0"
       >
-        <div
-          class="flex-1 p-3 flex flex-col items-center justify-center gap-2.5 min-w-0 min-h-[300px] md:min-h-0 overflow-hidden"
-        >
-          <img
-            src={previewImgSrc}
-            alt="Screen recording preview"
-            onerror={() => {
-              if (previewStreamBase && videoDurationSec > 0) {
-                const fallbackAt = Math.max(0, videoDurationSec - 0.3);
-                previewImgSrc = `${previewStreamBase}/frame?at=${fallbackAt.toFixed(2)}&fallback=1`;
-              }
-            }}
-            class="flex-1 min-h-0 max-h-full w-auto max-w-full rounded-lg border border-slate-800 bg-black shadow-lg object-contain select-none"
-          />
-
-          <!-- Play / Pause & Timeline Scrubber Controls -->
-          <div
-            class="w-full max-w-3xl shrink-0 flex items-center gap-3 bg-slate-900 border border-slate-800 rounded-lg px-3 py-2 text-xs"
-          >
-            <button
-              onclick={togglePreviewPlayback}
-              class="px-3 py-1 rounded bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold cursor-pointer shrink-0"
-            >
-              {isPlayingPreview ? "⏸ Pause" : "▶ Play"}
-            </button>
-
-            <input
-              type="range"
-              min="0"
-              max={videoDurationSec}
-              step="0.1"
-              bind:value={currentSec}
-              oninput={handleScrubInput}
-              class="flex-1 accent-sky-500 cursor-pointer"
+        <div class="flex-1 p-3 flex flex-col min-w-0 min-h-[420px] md:min-h-0 overflow-hidden">
+          {#key previewVideoPath}
+            <VideoEditor
+              bind:this={videoEditorRef}
+              srcPath={previewVideoPath}
+              info={previewInfo}
+              initialState={recordingEditStates.get(previewVideoPath)}
+              onStateChange={(s) => {
+                if (previewVideoPath) recordingEditStates.set(previewVideoPath, s);
+              }}
             />
-
-            <span class="font-mono text-slate-300 shrink-0">
-              {currentSec.toFixed(1)}s / {videoDurationSec.toFixed(1)}s
-            </span>
-          </div>
+          {/key}
         </div>
 
         <ExportSidebar
@@ -2284,11 +2197,13 @@
           hasImage={false}
           {copyReportSuccess}
           {savedBundlePath}
-          busy={exportingReport}
+          busy={exportingReport || renderingVideo}
           onCopyReport={(opts) =>
             handleCopyBugReport(opts, "", previewVideoPath || "")}
-          onSaveZip={(opts) =>
-            handleSaveBugZip(opts, "", previewVideoPath || "")}
+          onSaveZip={async (opts) => {
+            const rec = await resolveRecordingForExport();
+            if (rec) await handleSaveBugZip(opts, "", rec);
+          }}
         />
       </div>
 
@@ -2312,7 +2227,8 @@
 
         <button
           onclick={handleSaveRecording}
-          class="px-4 py-1.5 rounded-lg text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white transition cursor-pointer"
+          disabled={renderingVideo}
+          class="px-4 py-1.5 rounded-lg text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
         >
           Save MP4...
         </button>

@@ -6,6 +6,10 @@ export function CancelDOMPicker() {
   return window['go']['main']['App']['CancelDOMPicker']();
 }
 
+export function CancelEditedRender() {
+  return window['go']['main']['App']['CancelEditedRender']();
+}
+
 export function CaptureScreenshot() {
   return window['go']['main']['App']['CaptureScreenshot']();
 }
@@ -102,6 +106,10 @@ export function GetSystemStatus() {
   return window['go']['main']['App']['GetSystemStatus']();
 }
 
+export function GetVideoFilmstrip(arg1, arg2, arg3) {
+  return window['go']['main']['App']['GetVideoFilmstrip'](arg1, arg2, arg3);
+}
+
 export function GetVideoPreview(arg1) {
   return window['go']['main']['App']['GetVideoPreview'](arg1);
 }
@@ -116,6 +124,10 @@ export function MarkWhatsNewSeen() {
 
 export function RemoveDOMAttribute(arg1) {
   return window['go']['main']['App']['RemoveDOMAttribute'](arg1);
+}
+
+export function RenderEditedRecording(arg1, arg2) {
+  return window['go']['main']['App']['RenderEditedRecording'](arg1, arg2);
 }
 
 export function ReplayFailedRequest(arg1) {

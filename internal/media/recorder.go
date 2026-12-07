@@ -107,15 +107,12 @@ type RecordingStatus struct {
 	StartedAt    int64         `json:"startedAt"`
 }
 
-type VideoPreviewData struct {
-	DurationSec float64  `json:"durationSec"`
-	FPS         float64  `json:"fps"`
-	Frames      []string `json:"frames"`
-}
-
 type VideoPreviewInfo struct {
-	DurationSec float64 `json:"durationSec"`
-	StreamURL   string  `json:"streamURL"`
+	DurationSec float64    `json:"durationSec"`
+	StreamURL   string     `json:"streamURL"`
+	VideoURL    string     `json:"videoURL"`
+	PreferMJPEG bool       `json:"preferMJPEG"`
+	Probe       VideoProbe `json:"probe"`
 }
 
 type ScreencastSource interface {
@@ -977,7 +974,8 @@ func (r *RecorderManager) StopRecording() (string, error) {
 	return outPath, nil
 }
 
-// PrepareVideoPreview menyiapkan URL HTTP MJPEG stream 15 FPS dan mengembalikan durasi video
+// PrepareVideoPreview menyiapkan URL <video> (HTTP Range) + URL MJPEG fallback, serta metadata probe
+// (durasi, resolusi, fps, keyframe) untuk editor timeline.
 func (r *RecorderManager) PrepareVideoPreview(videoPath string) (VideoPreviewInfo, error) {
 	if r.ffmpegPath == "" {
 		return VideoPreviewInfo{}, fmt.Errorf("FFmpeg tidak tersedia")
@@ -986,15 +984,9 @@ func (r *RecorderManager) PrepareVideoPreview(videoPath string) (VideoPreviewInf
 		return VideoPreviewInfo{}, fmt.Errorf("file video tidak ditemukan: %w", err)
 	}
 
-	probeCmd := exec.Command(r.ffmpegPath, "-hide_banner", "-i", videoPath)
-	sysbin.HideConsoleWindow(probeCmd)
-	var probeOut bytes.Buffer
-	probeCmd.Stderr = &probeOut
-	_ = probeCmd.Run()
-
-	durationSec := parseFFmpegDuration(probeOut.String())
-	if durationSec <= 0 {
-		durationSec = 1.0
+	probe, err := r.ProbeVideo(videoPath)
+	if err != nil {
+		probe = VideoProbe{DurationSec: 1.0}
 	}
 
 	r.previewMu.Lock()
@@ -1003,9 +995,13 @@ func (r *RecorderManager) PrepareVideoPreview(videoPath string) (VideoPreviewInf
 
 	r.ensurePreviewServer()
 
+	base := fmt.Sprintf("http://%s/p/%s", r.previewAddr, r.previewToken)
 	return VideoPreviewInfo{
-		DurationSec: durationSec,
-		StreamURL:   fmt.Sprintf("http://%s/p/%s/stream", r.previewAddr, r.previewToken),
+		DurationSec: probe.DurationSec,
+		StreamURL:   base + "/stream",
+		VideoURL:    fmt.Sprintf("%s/video?v=%d", base, time.Now().UnixNano()),
+		PreferMJPEG: runtime.GOOS == "linux",
+		Probe:       probe,
 	}, nil
 }
 
@@ -1024,6 +1020,7 @@ func (r *RecorderManager) ensurePreviewServer() {
 		mux := http.NewServeMux()
 		mux.HandleFunc(prefix+"/stream", r.handleMJPEGStream)
 		mux.HandleFunc(prefix+"/frame", r.handleSingleFrame)
+		mux.HandleFunc(prefix+"/video", r.handleVideoFile)
 
 		srv := &http.Server{Handler: mux}
 		r.previewMu.Lock()
@@ -1055,6 +1052,52 @@ func (r *RecorderManager) ClosePreviewServer() {
 	}
 }
 
+// handleVideoFile menyajikan MP4 asli dengan HTTP Range agar <video> bisa seek instan tanpa render ulang
+// dan tanpa memuat file ke memori JS.
+func (r *RecorderManager) handleVideoFile(w http.ResponseWriter, req *http.Request) {
+	r.previewMu.RLock()
+	videoPath := r.previewFile
+	r.previewMu.RUnlock()
+	if videoPath == "" {
+		http.Error(w, "no video", http.StatusNotFound)
+		return
+	}
+	f, err := os.Open(videoPath)
+	if err != nil {
+		http.Error(w, "no video", http.StatusNotFound)
+		return
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		http.Error(w, "no video", http.StatusNotFound)
+		return
+	}
+	w.Header().Set("Content-Type", "video/mp4")
+	w.Header().Set("Cache-Control", "no-store")
+	http.ServeContent(w, req, filepath.Base(videoPath), info.ModTime(), f)
+}
+
+// buildMJPEGStreamArgs: -t membatasi stream ke akhir segmen; setpts mempercepat; pacing 15 fps di Go.
+func buildMJPEGStreamArgs(videoPath string, startSec, endSec, speed float64) []string {
+	args := []string{"-hide_banner", "-loglevel", "error", "-ss", fmt.Sprintf("%.3f", startSec)}
+	if endSec > startSec {
+		args = append(args, "-t", fmt.Sprintf("%.3f", endSec-startSec))
+	}
+	vf := "fps=15,scale=960:-2"
+	if speed > 1 {
+		vf = fmt.Sprintf("setpts=PTS/%.4f,%s", speed, vf)
+	}
+	return append(args,
+		"-i", videoPath,
+		"-vf", vf,
+		"-q:v", "6",
+		"-f", "image2pipe",
+		"-vcodec", "mjpeg",
+		"pipe:1",
+	)
+}
+
 // handleMJPEGStream men-stream video MP4 menjadi MJPEG 15 FPS langsung ke tag <img> tanpa beban RAM Base64
 func (r *RecorderManager) handleMJPEGStream(w http.ResponseWriter, req *http.Request) {
 	r.previewMu.RLock()
@@ -1066,11 +1109,18 @@ func (r *RecorderManager) handleMJPEGStream(w http.ResponseWriter, req *http.Req
 		return
 	}
 
+	q := req.URL.Query()
 	startSec := 0.0
-	if s := req.URL.Query().Get("start"); s != "" {
-		if parsed, err := strconv.ParseFloat(s, 64); err == nil && parsed >= 0 {
-			startSec = parsed
-		}
+	if parsed, err := strconv.ParseFloat(q.Get("start"), 64); err == nil && parsed >= 0 {
+		startSec = parsed
+	}
+	endSec := 0.0
+	if parsed, err := strconv.ParseFloat(q.Get("end"), 64); err == nil && parsed > startSec {
+		endSec = parsed
+	}
+	speed := 1.0
+	if parsed, err := strconv.ParseFloat(q.Get("speed"), 64); err == nil && parsed >= MinSpeed && parsed <= MaxSpeed {
+		speed = parsed
 	}
 
 	const boundary = "tracesnapmjpegboundary"
@@ -1079,18 +1129,7 @@ func (r *RecorderManager) handleMJPEGStream(w http.ResponseWriter, req *http.Req
 	w.Header().Set("Connection", "close")
 
 	ctx := req.Context()
-	// -re memastikan FFmpeg memancarkan frame sesuai kecepatan waktu nyata (15 FPS)
-	cmd := exec.CommandContext(ctx, r.ffmpegPath,
-		"-hide_banner", "-loglevel", "error",
-		"-re",
-		"-ss", fmt.Sprintf("%.3f", startSec),
-		"-i", videoPath,
-		"-vf", "fps=15,scale=960:-2",
-		"-q:v", "6",
-		"-f", "image2pipe",
-		"-vcodec", "mjpeg",
-		"pipe:1",
-	)
+	cmd := exec.CommandContext(ctx, r.ffmpegPath, buildMJPEGStreamArgs(videoPath, startSec, endSec, speed)...)
 	sysbin.HideConsoleWindow(cmd)
 
 	stdout, err := cmd.StdoutPipe()
@@ -1106,6 +1145,9 @@ func (r *RecorderManager) handleMJPEGStream(w http.ResponseWriter, req *http.Req
 	}()
 
 	flusher, _ := w.(http.Flusher)
+	// Pacing 15 fps di Go (menggantikan -re) agar speed > 1x tetap real-time dan tidak bergantung -readrate.
+	const frameInterval = time.Second / 15
+	nextAt := time.Now()
 	buf := make([]byte, 32*1024)
 	var acc []byte
 
@@ -1128,6 +1170,15 @@ func (r *RecorderManager) handleMJPEGStream(w http.ResponseWriter, req *http.Req
 				}
 				frameEnd := eoi + 4
 				frame := acc[:frameEnd]
+
+				if wait := time.Until(nextAt); wait > 0 {
+					select {
+					case <-ctx.Done():
+						return
+					case <-time.After(wait):
+					}
+				}
+				nextAt = nextAt.Add(frameInterval)
 
 				header := fmt.Sprintf("--%s\r\nContent-Type: image/jpeg\r\nContent-Length: %d\r\n\r\n", boundary, len(frame))
 				if _, err := io.WriteString(w, header); err != nil {
@@ -1221,64 +1272,6 @@ func (r *RecorderManager) handleSingleFrame(w http.ResponseWriter, req *http.Req
 	w.Header().Set("Content-Type", "image/jpeg")
 	w.Header().Set("Cache-Control", "no-store")
 	_, _ = w.Write(jpegBytes)
-}
-
-// ExtractVideoPreview membaca durasi MP4 dan mengekstrak maksimal 24 frame ringan agar WebKitGTK tidak hang
-func (r *RecorderManager) ExtractVideoPreview(videoPath string) (VideoPreviewData, error) {
-	if r.ffmpegPath == "" {
-		return VideoPreviewData{}, fmt.Errorf("FFmpeg tidak tersedia")
-	}
-	if _, err := os.Stat(videoPath); err != nil {
-		return VideoPreviewData{}, fmt.Errorf("file video tidak ditemukan: %w", err)
-	}
-
-	probeCmd := exec.Command(r.ffmpegPath, "-hide_banner", "-i", videoPath)
-	sysbin.HideConsoleWindow(probeCmd)
-	var probeOut bytes.Buffer
-	probeCmd.Stderr = &probeOut
-	_ = probeCmd.Run()
-
-	durationSec := parseFFmpegDuration(probeOut.String())
-	if durationSec <= 0 {
-		durationSec = 1.0
-	}
-
-	// Batasi maksimal 24 frame beresolusi 640px lebar agar IPC & WebKitGTK tetap ringan dan responsif
-	maxFrames := 24.0
-	sampleFPS := 2.0
-	if durationSec*sampleFPS > maxFrames {
-		sampleFPS = maxFrames / durationSec
-	}
-	if sampleFPS < 0.25 {
-		sampleFPS = 0.25
-	}
-
-	vf := fmt.Sprintf("fps=%.4f,scale=640:-2", sampleFPS)
-	cmd := exec.Command(r.ffmpegPath,
-		"-hide_banner", "-loglevel", "error",
-		"-i", videoPath,
-		"-vf", vf,
-		"-frames:v", "24",
-		"-q:v", "8",
-		"-f", "image2pipe",
-		"-vcodec", "mjpeg",
-		"pipe:1",
-	)
-	rawMJPEG, err := cmd.Output()
-	if err != nil || len(rawMJPEG) == 0 {
-		return VideoPreviewData{}, fmt.Errorf("gagal mengekstrak frame pratinjau: %w", err)
-	}
-
-	frames := splitMJPEGFrames(rawMJPEG)
-	if len(frames) == 0 {
-		return VideoPreviewData{}, fmt.Errorf("tidak ada frame terbaca dari hasil rekaman")
-	}
-
-	return VideoPreviewData{
-		DurationSec: durationSec,
-		FPS:         sampleFPS,
-		Frames:      frames,
-	}, nil
 }
 
 func parseFFmpegDuration(stderrText string) float64 {

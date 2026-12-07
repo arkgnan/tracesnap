@@ -11,7 +11,7 @@ import (
 )
 
 // AppVersion dapat di-override saat rilis via -ldflags "-X tracesnap/internal/config.AppVersion=..."
-var AppVersion = "0.1.3"
+var AppVersion = "0.1.4"
 
 // CustomBrowserEntry menyimpan path browser kustom yang ditambahkan pengguna
 type CustomBrowserEntry struct {

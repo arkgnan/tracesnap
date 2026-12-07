@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	"tracesnap/internal/adb"
@@ -35,6 +36,9 @@ type App struct {
 	session    *protocol.SessionManager
 	recorder   *media.RecorderManager
 	cfgStore   *config.Store
+
+	renderMu     sync.Mutex
+	renderCancel context.CancelFunc
 }
 
 func NewApp() *App {
@@ -113,6 +117,7 @@ func (a *App) shutdown(ctx context.Context) {
 	a.launcher.Stop()
 	a.scrcpy.StopAll()
 	a.wireless.StopPairing()
+	a.CancelEditedRender()
 	if a.recorder != nil {
 		_, _ = a.recorder.StopRecording()
 		a.recorder.ClosePreviewServer()
@@ -299,6 +304,51 @@ func (a *App) SaveRecordingFile(tempPath string) (string, error) {
 		return "", err
 	}
 	return dest, nil
+}
+
+// --- In-App Video Editor ---
+
+func (a *App) GetVideoFilmstrip(videoPath string, durationSec float64, count int) ([]string, error) {
+	return a.recorder.ExtractFilmstrip(videoPath, durationSec, count)
+}
+
+// RenderEditedRecording merender EDL dari timeline editor dan mengembalikan path MP4 hasil (atau path
+// asli bila tidak ada perubahan). Progress dikirim via event "editor:render_progress".
+func (a *App) RenderEditedRecording(srcPath string, edl media.EditDecisionList) (string, error) {
+	parent := a.ctx
+	if parent == nil {
+		parent = context.Background()
+	}
+	a.renderMu.Lock()
+	if a.renderCancel != nil {
+		a.renderMu.Unlock()
+		return "", fmt.Errorf("another export is already running")
+	}
+	ctx, cancel := context.WithCancel(parent)
+	a.renderCancel = cancel
+	a.renderMu.Unlock()
+
+	defer func() {
+		a.renderMu.Lock()
+		a.renderCancel = nil
+		a.renderMu.Unlock()
+		cancel()
+	}()
+
+	return a.recorder.RenderEdit(ctx, srcPath, edl, func(p media.ExportProgress) {
+		if a.ctx != nil {
+			wailsRuntime.EventsEmit(a.ctx, "editor:render_progress", p)
+		}
+	})
+}
+
+func (a *App) CancelEditedRender() {
+	a.renderMu.Lock()
+	cancel := a.renderCancel
+	a.renderMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
 }
 
 // --- Sesi Inspeksi Mobile & Desktop ---
