@@ -22,7 +22,7 @@ jobs:
         shell: pwsh
         run: |
           $raw = "${env:GITHUB_REF_NAME}"
-          if ($raw.StartsWith("v")) { $v = $raw.Substring(1) } else { $v = "0.1.4" }
+          if ($raw.StartsWith("v")) { $v = $raw.Substring(1) } else { $v = "0.1.5" }
           "version=$v" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
 
       - name: Setup Go
@@ -109,7 +109,7 @@ jobs:
       - name: Resolve Release Version
         id: ver
         run: |
-          RAW="${GITHUB_REF_NAME:-v0.1.4}"
+          RAW="${GITHUB_REF_NAME:-v0.1.5}"
           VER="${RAW#v}"
           DEB_VER="${VER//-/\~}"
           echo "version=${VER}" >> "$GITHUB_OUTPUT"
@@ -213,7 +213,7 @@ jobs:
       - name: Resolve Release Version
         id: ver
         run: |
-          RAW="${GITHUB_REF_NAME:-v0.1.4}"
+          RAW="${GITHUB_REF_NAME:-v0.1.5}"
           echo "version=${RAW#v}" >> "$GITHUB_OUTPUT"
 
       - name: Setup Go

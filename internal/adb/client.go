@@ -663,3 +663,70 @@ func (c *Client) RestartServer(ctx context.Context) error {
 
 	return nil
 }
+
+// SetGlobalHTTPProxy mengarahkan global HTTP proxy Android ke endpoint lokal (mis. 127.0.0.1:8888) lewat adb shell
+func (c *Client) SetGlobalHTTPProxy(serial, hostPort string) error {
+	hostPort = strings.TrimSpace(hostPort)
+	if hostPort == "" || strings.ContainsAny(hostPort, " \t\r\n;&|`$") {
+		return fmt.Errorf("alamat proxy tidak valid: %q", hostPort)
+	}
+	out, err := c.Shell(serial, fmt.Sprintf("settings put global http_proxy %s", hostPort))
+	if err != nil {
+		return fmt.Errorf("gagal set global http_proxy di perangkat: %w", err)
+	}
+	trimmed := strings.TrimSpace(out)
+	lower := strings.ToLower(trimmed)
+	if strings.Contains(lower, "securityexception") || strings.Contains(lower, "permission denial") || strings.Contains(lower, "exception") {
+		return fmt.Errorf("perangkat menolak ubah global http_proxy (%s) — aktifkan 'USB debugging (Security settings)' di Developer Options bila memakai Xiaomi/MIUI/OEM tertentu", trimmed)
+	}
+	return nil
+}
+
+// ClearGlobalHTTPProxy menghapus konfigurasi global HTTP proxy di perangkat Android
+func (c *Client) ClearGlobalHTTPProxy(serial string) error {
+	cmd := "settings put global http_proxy :0; settings delete global http_proxy; settings delete global global_http_proxy_host; settings delete global global_http_proxy_port; settings delete global global_http_proxy_exclusion_list"
+	out, err := c.Shell(serial, cmd)
+	if err != nil {
+		return fmt.Errorf("gagal reset global http_proxy: %w", err)
+	}
+	lower := strings.ToLower(strings.TrimSpace(out))
+	if strings.Contains(lower, "securityexception") || strings.Contains(lower, "permission denial") {
+		return fmt.Errorf("perangkat menolak reset global http_proxy (%s)", strings.TrimSpace(out))
+	}
+	return nil
+}
+
+// GetGlobalHTTPProxy membaca nilai setting global http_proxy perangkat saat ini
+func (c *Client) GetGlobalHTTPProxy(serial string) (string, error) {
+	out, err := c.Shell(serial, "settings get global http_proxy")
+	if err != nil {
+		return "", err
+	}
+	val := strings.TrimSpace(out)
+	if val == "" || val == "null" || val == ":0" {
+		return "", nil
+	}
+	return val, nil
+}
+
+// PushFile menyalin file lokal PC ke perangkat Android menggunakan adb push
+func (c *Client) PushFile(serial, localPath, remotePath string) error {
+	activeSerial, err := c.EnsureConnected(serial)
+	if err != nil {
+		return err
+	}
+	adbBin := c.getADBPath()
+	if _, lookErr := exec.LookPath(adbBin); lookErr != nil {
+		return fmt.Errorf("binary adb tidak ditemukan: %w", lookErr)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, adbBin, "-s", activeSerial, "push", localPath, remotePath)
+	sysbin.HideConsoleWindow(cmd)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("gagal adb push ke %s: %v (%s)", remotePath, err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}

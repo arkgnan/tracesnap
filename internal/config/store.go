@@ -11,7 +11,7 @@ import (
 )
 
 // AppVersion dapat di-override saat rilis via -ldflags "-X tracesnap/internal/config.AppVersion=..."
-var AppVersion = "0.1.4"
+var AppVersion = "0.1.5"
 
 // CustomBrowserEntry menyimpan path browser kustom yang ditambahkan pengguna
 type CustomBrowserEntry struct {
@@ -44,6 +44,7 @@ type AppConfig struct {
 	ShowcaseAlwaysOnTop  bool                 `json:"showcaseAlwaysOnTop"`
 	LastSeenVersion      string               `json:"lastSeenVersion"`
 	VotedFeatureIDs      []string             `json:"votedFeatureIds"`
+	ManagedMobileProxies map[string]int       `json:"managedMobileProxies,omitempty"`
 }
 
 // StoreInfo memberikan informasi lokasi konfigurasi & status mode portable ke UI
@@ -150,6 +151,7 @@ func defaultConfig(dataDir string, portable bool) AppConfig {
 		ShowcaseAlwaysOnTop:  true,
 		LastSeenVersion:      "",
 		VotedFeatureIDs:      []string{},
+		ManagedMobileProxies: map[string]int{},
 	}
 }
 
@@ -173,6 +175,9 @@ func (s *Store) load() error {
 	}
 	if loaded.VotedFeatureIDs == nil {
 		loaded.VotedFeatureIDs = []string{}
+	}
+	if loaded.ManagedMobileProxies == nil {
+		loaded.ManagedMobileProxies = map[string]int{}
 	}
 	if loaded.DefaultPreset == "" {
 		loaded.DefaultPreset = "standard_1080p30"
@@ -234,7 +239,7 @@ func (s *Store) UpdateConfig(next AppConfig) (AppConfig, error) {
 	}
 
 	// Pertahankan state komunitas/versi dari store aktif agar draft lama modal Settings
-	// tidak menimpa votedFeatureIds atau lastSeenVersion.
+	// tidak menimpa votedFeatureIds, lastSeenVersion, atau managedMobileProxies.
 	s.cfg.CustomBrowsers = next.CustomBrowsers
 	s.cfg.DefaultSaveDir = next.DefaultSaveDir
 	s.cfg.DefaultRecordingDir = next.DefaultRecordingDir
@@ -247,6 +252,39 @@ func (s *Store) UpdateConfig(next AppConfig) (AppConfig, error) {
 		return s.cfg, err
 	}
 	return s.cfg, nil
+}
+
+func (s *Store) SetManagedMobileProxy(serial string, port int) {
+	if strings.TrimSpace(serial) == "" {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.cfg.ManagedMobileProxies == nil {
+		s.cfg.ManagedMobileProxies = map[string]int{}
+	}
+	if port <= 0 {
+		if _, ok := s.cfg.ManagedMobileProxies[serial]; !ok {
+			return
+		}
+		delete(s.cfg.ManagedMobileProxies, serial)
+	} else {
+		if s.cfg.ManagedMobileProxies[serial] == port {
+			return
+		}
+		s.cfg.ManagedMobileProxies[serial] = port
+	}
+	_ = s.saveLocked()
+}
+
+func (s *Store) GetManagedMobileProxies() map[string]int {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make(map[string]int, len(s.cfg.ManagedMobileProxies))
+	for k, v := range s.cfg.ManagedMobileProxies {
+		out[k] = v
+	}
+	return out
 }
 
 func (s *Store) MarkWhatsNewSeen() error {

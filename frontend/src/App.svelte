@@ -11,6 +11,8 @@
     ForwardLocalDomain,
     GetActiveTunnels,
     StopTunnel,
+    PushLocalCACert,
+    ClearDeviceProxy,
     StartWirelessPairing,
     StopWirelessPairing,
     StartShowcaseMode,
@@ -253,6 +255,7 @@
   // Notifications
   let statusMessage = $state<string>("");
   let errorMessage = $state<string>("");
+  let caGuideMessage = $state<string>("");
 
   // Edit & Resend Failed Request
   let selectedNetErr = $state<NetworkError | null>(null);
@@ -669,6 +672,24 @@
     }
   }
 
+  function matchesTunnelTarget(rawUrl: string, info: adb.TunnelInfo): boolean {
+    if (!rawUrl) return false;
+    if (info.tunnelType === "domain") {
+      try {
+        const tabU = new URL(rawUrl);
+        const targetU = new URL(info.targetUrl);
+        return (
+          tabU.hostname.toLowerCase() === targetU.hostname.toLowerCase()
+        );
+      } catch {
+        return rawUrl
+          .toLowerCase()
+          .includes(info.targetUrl.replace(/^https?:\/\//i, "").toLowerCase());
+      }
+    }
+    return matchesTunnelPort(rawUrl, info.localPort);
+  }
+
   async function autoConnectTunnelTab(
     info: adb.TunnelInfo,
     openTarget: "chrome" | "firefox" | "default" | "none",
@@ -704,10 +725,9 @@
       } else {
         matchedTab =
           targetDev.tabs.find(
-            (t) =>
-              !prevTabIds.has(t.id) && matchesTunnelPort(t.url, info.localPort),
+            (t) => !prevTabIds.has(t.id) && matchesTunnelTarget(t.url, info),
           ) ??
-          targetDev.tabs.find((t) => matchesTunnelPort(t.url, info.localPort));
+          targetDev.tabs.find((t) => matchesTunnelTarget(t.url, info));
       }
 
       if (matchedTab) {
@@ -766,7 +786,10 @@
         targetOpt,
       );
       activeTunnels = await GetActiveTunnels();
-      statusMessage = `Domain Bridge active: ${info.targetUrl} -> ${info.mobileUrl}`;
+      const isHttps = info.targetUrl.toLowerCase().startsWith("https://");
+      statusMessage = isHttps
+        ? `Domain Bridge active: ${info.targetUrl} (proxy :${info.localPort}) — if HTTPS shows cert warning, click "Trust HTTPS CA".`
+        : `Domain Bridge active: ${info.targetUrl} (proxy :${info.localPort})`;
       if (targetOpt !== "none") {
         void autoConnectTunnelTab(info, targetOpt, prevTabIds);
       }
@@ -778,8 +801,52 @@
   }
 
   async function handleStopTunnel(id: string) {
-    await StopTunnel(id);
-    activeTunnels = await GetActiveTunnels();
+    try {
+      await StopTunnel(id);
+      activeTunnels = await GetActiveTunnels();
+    } catch (err: any) {
+      errorMessage = String(err);
+    }
+  }
+
+  async function handlePushCACert(serial: string) {
+    const activeHttps = activeTunnels.find(
+      (t) =>
+        t.serial === serial &&
+        t.tunnelType === "domain" &&
+        t.targetUrl.toLowerCase().startsWith("https://"),
+    );
+    const targetUrl = (domainInput.trim() || activeHttps?.targetUrl || "").trim();
+    if (!targetUrl) {
+      errorMessage = "Enter an https:// local domain first to locate its CA.";
+      return;
+    }
+    forwardingBusy = true;
+    errorMessage = "";
+    caGuideMessage = "";
+    try {
+      const pushed = await PushLocalCACert(serial, targetUrl);
+      statusMessage = `CA pushed to ${pushed}`;
+      caGuideMessage = pushed;
+    } catch (err: any) {
+      errorMessage = String(err);
+    } finally {
+      forwardingBusy = false;
+    }
+  }
+
+  async function handleClearDeviceProxy(serial: string) {
+    forwardingBusy = true;
+    errorMessage = "";
+    try {
+      await ClearDeviceProxy(serial);
+      activeTunnels = await GetActiveTunnels();
+      statusMessage = "Phone global proxy cleared.";
+    } catch (err: any) {
+      errorMessage = String(err);
+    } finally {
+      forwardingBusy = false;
+    }
   }
 
   async function handleOpenWirelessQR() {
@@ -954,7 +1021,7 @@
       domPatchText:
         opts.includeDOMDiff && domDiff?.hasChanges ? domDiff.diffText : "",
       replaySummary: attachedReplaySummary,
-      appVersion: storeInfo?.appVersion ?? "0.1.4",
+      appVersion: storeInfo?.appVersion ?? "0.1.5",
     };
   }
 
@@ -1422,6 +1489,33 @@
     </div>
   {/if}
 
+  {#if caGuideMessage}
+    <div
+      class="mx-4 mt-3 bg-amber-500/15 border border-amber-500/40 rounded-lg px-3.5 py-2.5 text-xs text-amber-200 flex items-start justify-between gap-3"
+    >
+      <div class="flex flex-col gap-1 leading-relaxed">
+        <div class="font-semibold text-amber-300">
+          Install HTTPS CA on Phone (One-Time Setup) — {caGuideMessage}
+        </div>
+        <div>
+          1. Open <b>Settings</b> &rarr; <b>Security and privacy</b> &rarr; <b>More security settings</b> &rarr; <b>Install from device storage</b> (or <b>Encryption &amp; credentials &rarr; Install a certificate</b>).
+        </div>
+        <div>
+          2. Choose <b>CA certificate</b> (NOT VPN/app or Wi-Fi certificate) &rarr; tap <b>Install anyway</b> &rarr; select the <code>.crt</code> file in <b>Download</b> (use ☰ &rarr; Internal Storage &rarr; Download if hidden in Recent).
+        </div>
+        <div>
+          3. <b>Force Stop &amp; reopen Chrome</b> (Settings &rarr; Apps &rarr; Chrome &rarr; Force stop) so Chrome reloads the newly installed User CA.
+        </div>
+      </div>
+      <button
+        onclick={() => (caGuideMessage = "")}
+        class="text-amber-300 hover:text-white ml-2 cursor-pointer shrink-0"
+      >
+        ✕
+      </button>
+    </div>
+  {/if}
+
   <!-- Main Workspace -->
   <div class="p-4 flex-1 flex flex-col gap-4 overflow-y-auto">
     <!-- Device & Browser Grid -->
@@ -1648,21 +1742,41 @@
                       </div>
                     </div>
 
-                    <!-- Virtual Host Domain Bridge (.test / Herd / Valet) -->
-                    <div class="flex items-center gap-1.5">
-                      <input
-                        type="text"
-                        bind:value={domainInput}
-                        placeholder="https://customerportal.test"
-                        class="flex-1 bg-slate-950 border border-slate-700 rounded px-2.5 py-1 text-xs font-mono text-slate-200 focus:outline-none focus:border-sky-500"
-                      />
-                      <button
-                        onclick={() => handleForwardDomain(dev.serial)}
-                        disabled={forwardingBusy}
-                        class="px-2.5 py-1 rounded text-xs font-medium bg-indigo-500/20 hover:bg-indigo-500 text-indigo-300 hover:text-white border border-indigo-500/40 transition cursor-pointer shrink-0"
-                      >
-                        Bridge Domain
-                      </button>
+                    <!-- Virtual Host Domain Bridge (.test / Herd / Valet / DDEV / Laragon) -->
+                    <div class="flex flex-col gap-1.5">
+                      <div class="flex items-center gap-1.5">
+                        <input
+                          type="text"
+                          bind:value={domainInput}
+                          placeholder="https://customer-portal.test"
+                          class="flex-1 bg-slate-950 border border-slate-700 rounded px-2.5 py-1 text-xs font-mono text-slate-200 focus:outline-none focus:border-sky-500"
+                        />
+                        <button
+                          onclick={() => handleForwardDomain(dev.serial)}
+                          disabled={forwardingBusy}
+                          class="px-2.5 py-1 rounded text-xs font-medium bg-indigo-500/20 hover:bg-indigo-500 text-indigo-300 hover:text-white border border-indigo-500/40 transition cursor-pointer shrink-0"
+                        >
+                          Bridge Domain
+                        </button>
+                      </div>
+                      <div class="flex items-center justify-between gap-1.5 text-[11px]">
+                        <button
+                          onclick={() => handlePushCACert(dev.serial)}
+                          disabled={forwardingBusy}
+                          class="px-2 py-0.5 rounded bg-amber-500/15 hover:bg-amber-500/30 text-amber-300 border border-amber-500/30 transition cursor-pointer"
+                          title="Find local HTTPS Root CA (Herd/Valet/mkcert/Laragon) and push to phone Downloads"
+                        >
+                          Trust HTTPS CA
+                        </button>
+                        <button
+                          onclick={() => handleClearDeviceProxy(dev.serial)}
+                          disabled={forwardingBusy}
+                          class="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 transition cursor-pointer"
+                          title="Reset Android global http_proxy setting"
+                        >
+                          Reset Phone Proxy
+                        </button>
+                      </div>
                     </div>
 
                     <!-- Active Tunnels List -->
@@ -1674,7 +1788,9 @@
                           <span
                             class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-emerald-950/60 border border-emerald-800/70 text-[11px] text-emerald-300 font-mono"
                           >
-                            {tun.targetUrl} → :{tun.localPort}
+                            {tun.tunnelType === "domain"
+                              ? `${tun.targetUrl} (proxy :${tun.localPort})`
+                              : `${tun.targetUrl} → :${tun.localPort}`}
                             <button
                               onclick={() => handleStopTunnel(tun.id)}
                               class="text-emerald-400 hover:text-rose-300 cursor-pointer"
