@@ -18,6 +18,8 @@ export function ChooseDirectoryDialog(arg1:string):Promise<string>;
 
 export function ChooseExecutableDialog():Promise<string>;
 
+export function ClearDeviceProxy(arg1:string):Promise<void>;
+
 export function ClearSiteData():Promise<void>;
 
 export function ConnectMobileTab(arg1:string,arg2:adb.BrowserTab):Promise<void>;
@@ -67,6 +69,8 @@ export function GetVideoPreview(arg1:string):Promise<media.VideoPreviewInfo>;
 export function LaunchDesktopSession(arg1:desktop.BrowserInfo,arg2:string):Promise<protocol.TargetInfo>;
 
 export function MarkWhatsNewSeen():Promise<void>;
+
+export function PushLocalCACert(arg1:string,arg2:string):Promise<string>;
 
 export function RemoveDOMAttribute(arg1:string):Promise<protocol.DOMElementState>;
 

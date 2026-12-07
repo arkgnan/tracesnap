@@ -168,6 +168,7 @@ export namespace config {
 	    showcaseAlwaysOnTop: boolean;
 	    lastSeenVersion: string;
 	    votedFeatureIds: string[];
+	    managedMobileProxies?: Record<string, number>;
 	
 	    static createFrom(source: any = {}) {
 	        return new AppConfig(source);
@@ -184,6 +185,7 @@ export namespace config {
 	        this.showcaseAlwaysOnTop = source["showcaseAlwaysOnTop"];
 	        this.lastSeenVersion = source["lastSeenVersion"];
 	        this.votedFeatureIds = source["votedFeatureIds"];
+	        this.managedMobileProxies = source["managedMobileProxies"];
 	    }
 	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {

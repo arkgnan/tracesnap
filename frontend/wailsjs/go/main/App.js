@@ -22,6 +22,10 @@ export function ChooseExecutableDialog() {
   return window['go']['main']['App']['ChooseExecutableDialog']();
 }
 
+export function ClearDeviceProxy(arg1) {
+  return window['go']['main']['App']['ClearDeviceProxy'](arg1);
+}
+
 export function ClearSiteData() {
   return window['go']['main']['App']['ClearSiteData']();
 }
@@ -120,6 +124,10 @@ export function LaunchDesktopSession(arg1, arg2) {
 
 export function MarkWhatsNewSeen() {
   return window['go']['main']['App']['MarkWhatsNewSeen']();
+}
+
+export function PushLocalCACert(arg1, arg2) {
+  return window['go']['main']['App']['PushLocalCACert'](arg1, arg2);
 }
 
 export function RemoveDOMAttribute(arg1) {

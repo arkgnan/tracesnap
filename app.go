@@ -39,6 +39,8 @@ type App struct {
 
 	renderMu     sync.Mutex
 	renderCancel context.CancelFunc
+	recoverMu    sync.Mutex
+	recoverBusy  map[string]bool
 }
 
 func NewApp() *App {
@@ -58,15 +60,23 @@ func NewApp() *App {
 	rec := media.NewRecorderManager(env.FFmpeg.Path, env.Scrcpy.Path, env.ADB.Path)
 	rec.SetScreencastSource(sm)
 
+	fwd := adb.NewForwarder(adbCli)
+	if cfgStore != nil {
+		fwd.SetProxyStateCallback(func(serial string, port int) {
+			cfgStore.SetManagedMobileProxy(serial, port)
+		})
+	}
+
 	app := &App{
-		adbClient: adbCli,
-		forwarder: adb.NewForwarder(adbCli),
-		wireless:  adb.NewWirelessManager(env.ADB.Path),
-		launcher:  desktop.NewLauncher(),
-		scrcpy:    media.NewScrcpyManager(env.Scrcpy.Path, env.ADB.Path),
-		session:   sm,
-		recorder:  rec,
-		cfgStore:  cfgStore,
+		adbClient:   adbCli,
+		forwarder:   fwd,
+		wireless:    adb.NewWirelessManager(env.ADB.Path),
+		launcher:    desktop.NewLauncher(),
+		scrcpy:      media.NewScrcpyManager(env.Scrcpy.Path, env.ADB.Path),
+		session:     sm,
+		recorder:    rec,
+		cfgStore:    cfgStore,
+		recoverBusy: make(map[string]bool),
 	}
 	rec.SetUnexpectedStopHandler(func(reason string) {
 		if app.ctx != nil {
@@ -182,7 +192,48 @@ func (a *App) GetDesktopBrowsers() []desktop.BrowserInfo {
 }
 
 func (a *App) GetMobileDevices() ([]adb.MobileDevice, error) {
-	return a.adbClient.ListDevices()
+	devs, err := a.adbClient.ListDevices()
+	if err == nil && len(devs) > 0 {
+		a.recoverStaleProxiesForDevices(devs)
+	}
+	return devs, err
+}
+
+func (a *App) recoverStaleProxiesForDevices(devs []adb.MobileDevice) {
+	if a.cfgStore == nil || a.forwarder == nil {
+		return
+	}
+	managed := a.cfgStore.GetManagedMobileProxies()
+	if len(managed) == 0 {
+		return
+	}
+	for _, dev := range devs {
+		if dev.State != "device" {
+			continue
+		}
+		port, ok := managed[dev.Serial]
+		if !ok || port <= 0 {
+			continue
+		}
+		a.recoverMu.Lock()
+		if a.recoverBusy[dev.Serial] {
+			a.recoverMu.Unlock()
+			continue
+		}
+		a.recoverBusy[dev.Serial] = true
+		a.recoverMu.Unlock()
+
+		go func(serial string, p int) {
+			defer func() {
+				a.recoverMu.Lock()
+				delete(a.recoverBusy, serial)
+				a.recoverMu.Unlock()
+			}()
+			if a.forwarder.RecoverStaleProxy(serial, p) {
+				a.cfgStore.SetManagedMobileProxy(serial, 0)
+			}
+		}(dev.Serial, port)
+	}
 }
 
 // --- ADB Shell ---
@@ -214,6 +265,18 @@ func (a *App) GetActiveTunnels() []adb.TunnelInfo {
 
 func (a *App) StopTunnel(id string) error {
 	return a.forwarder.StopTunnel(id)
+}
+
+func (a *App) PushLocalCACert(serial, targetURL string) (string, error) {
+	info, remotePath, err := a.forwarder.PushLocalCACert(serial, targetURL)
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%s (%s)", remotePath, info.Subject), nil
+}
+
+func (a *App) ClearDeviceProxy(serial string) error {
+	return a.forwarder.ClearDeviceProxy(serial)
 }
 
 // --- Wireless ADB QR Pairing ---
