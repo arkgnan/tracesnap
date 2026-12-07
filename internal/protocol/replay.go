@@ -13,12 +13,13 @@ import (
 )
 
 type ReplayRequest struct {
-	Method      string            `json:"method"`
-	URL         string            `json:"url"`
-	QueryParams map[string]string `json:"queryParams"`
-	Headers     map[string]string `json:"headers"`
-	Body        string            `json:"body"`
-	Mode        string            `json:"mode"` // "backend" atau "browser"
+	Method             string            `json:"method"`
+	URL                string            `json:"url"`
+	QueryParams        map[string]string `json:"queryParams"`
+	Headers            map[string]string `json:"headers"`
+	Body               string            `json:"body"`
+	Mode               string            `json:"mode"` // "backend" atau "browser"
+	IncludeCredentials bool              `json:"includeCredentials,omitempty"`
 }
 
 type ReplayResponse struct {
@@ -143,9 +144,14 @@ func BuildBrowserFetchScript(req ReplayRequest) (string, error) {
 		cleanHeaders[key] = v
 	}
 
+	creds := "same-origin"
+	if req.IncludeCredentials {
+		creds = "include"
+	}
 	opts := map[string]interface{}{
-		"method":  method,
-		"headers": cleanHeaders,
+		"method":      method,
+		"headers":     cleanHeaders,
+		"credentials": creds,
 	}
 	if method != http.MethodGet && method != http.MethodHead && req.Body != "" {
 		opts["body"] = req.Body

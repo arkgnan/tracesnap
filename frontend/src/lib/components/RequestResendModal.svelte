@@ -51,6 +51,7 @@
     let headerRows = $state<KVRow[]>([]);
     let bodyText = $state("");
     let mode = $state<"backend" | "browser">("browser");
+    let includeCredentials = $state(false);
 
     let prettyReqJSON = $state(true);
     let prettyResJSON = $state(true);
@@ -109,6 +110,7 @@
             }),
         );
         bodyText = target.requestPayload || "";
+        includeCredentials = false;
         formatError = "";
         copiedTag = "";
         attachedSuccess = false;
@@ -326,6 +328,7 @@
             headers,
             body: bodyText,
             mode,
+            includeCredentials: mode === "browser" ? includeCredentials : false,
         });
     }
 
@@ -1018,6 +1021,19 @@
                                 />
                                 <span>Send via Backend (No CORS)</span>
                             </label>
+                            {#if mode === "browser"}
+                                <label
+                                    class="flex items-center gap-1.5 cursor-pointer text-slate-300 border-l border-slate-800 pl-3"
+                                    title="Sets fetch credentials: 'include' so auth cookies are sent to cross-origin / separate-port APIs (same-origin cookies are always sent automatically)"
+                                >
+                                    <input
+                                        type="checkbox"
+                                        bind:checked={includeCredentials}
+                                        class="accent-sky-500 cursor-pointer"
+                                    />
+                                    <span>Include Cross-Origin Cookies</span>
+                                </label>
+                            {/if}
                         </div>
 
                         <button

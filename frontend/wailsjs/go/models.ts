@@ -431,6 +431,7 @@ export namespace protocol {
 	    headers: Record<string, string>;
 	    body: string;
 	    mode: string;
+	    includeCredentials?: boolean;
 	
 	    static createFrom(source: any = {}) {
 	        return new ReplayRequest(source);
@@ -444,6 +445,7 @@ export namespace protocol {
 	        this.headers = source["headers"];
 	        this.body = source["body"];
 	        this.mode = source["mode"];
+	        this.includeCredentials = source["includeCredentials"];
 	    }
 	}
 	export class ReplayResponse {
