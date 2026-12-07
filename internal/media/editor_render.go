@@ -2,12 +2,18 @@ package media
 
 import (
 	"bufio"
+	"bytes"
+	"context"
+	"fmt"
 	"io"
 	"math"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
+	"time"
 
 	"tracesnap/internal/sysbin"
 )
@@ -81,4 +87,141 @@ func (r *RecorderManager) resolveExportEncoder() EncoderInfo {
 		return enc
 	}
 	return r.softwareExportEncoder()
+}
+
+// writeOverlayPNGs menulis PNG overlay ke folder kerja sementara dan mengembalikan path-nya (urut sama).
+func writeOverlayPNGs(dir string, overlays []TextOverlay) ([]string, error) {
+	paths := make([]string, 0, len(overlays))
+	for i, o := range overlays {
+		raw, err := decodeOverlayPNG(o.PNGBase64)
+		if err != nil {
+			return nil, err
+		}
+		p := filepath.Join(dir, fmt.Sprintf("overlay-%02d.png", i))
+		if err := os.WriteFile(p, raw, 0o600); err != nil {
+			return nil, err
+		}
+		paths = append(paths, p)
+	}
+	return paths, nil
+}
+
+func (r *RecorderManager) runFFmpegWithProgress(ctx context.Context, args []string, totalSec float64, onPercent func(float64)) error {
+	cmd := exec.CommandContext(ctx, r.ffmpegPath, args...)
+	sysbin.HideConsoleWindow(cmd)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return err
+	}
+	if err := cmd.Start(); err != nil {
+		if ctx.Err() != nil {
+			return ErrRenderCancelled
+		}
+		return fmt.Errorf("failed to start ffmpeg: %w", err)
+	}
+	scanProgress(stdout, totalSec, onPercent)
+	if err := cmd.Wait(); err != nil {
+		if ctx.Err() != nil {
+			return ErrRenderCancelled
+		}
+		return fmt.Errorf("ffmpeg export failed: %s", lastStderrLines(stderr.String(), 3))
+	}
+	return nil
+}
+
+// RenderEdit merender EDL menjadi MP4 baru di os.TempDir()/tracesnap-recordings (dibersihkan otomatis
+// oleh sweepStaleRecordings). Mengembalikan srcPath apa adanya bila EDL tidak mengubah apa pun.
+func (r *RecorderManager) RenderEdit(ctx context.Context, srcPath string, edl EditDecisionList, onProgress func(ExportProgress)) (string, error) {
+	if ctx.Err() != nil {
+		return "", ErrRenderCancelled
+	}
+	probe, err := r.ProbeVideo(srcPath)
+	if err != nil {
+		return "", err
+	}
+	if err := edl.Validate(probe.DurationSec); err != nil {
+		return "", err
+	}
+	mode := ChooseExportMode(edl, probe)
+	if mode == ExportIdentity {
+		return srcPath, nil
+	}
+
+	work, err := os.MkdirTemp("", "tracesnap-edit-*")
+	if err != nil {
+		return "", err
+	}
+	defer os.RemoveAll(work)
+
+	overlayPaths, err := writeOverlayPNGs(work, edl.Overlays)
+	if err != nil {
+		return "", err
+	}
+	listPath := filepath.Join(work, "segments.ffconcat")
+	if mode == ExportCopy {
+		if err := os.WriteFile(listPath, []byte(buildConcatList(srcPath, edl.Segments)), 0o600); err != nil {
+			return "", err
+		}
+	}
+
+	outDir := filepath.Join(os.TempDir(), "tracesnap-recordings")
+	if err := os.MkdirAll(outDir, 0o700); err != nil {
+		return "", err
+	}
+	base := strings.TrimSuffix(filepath.Base(srcPath), filepath.Ext(srcPath))
+	outPath := filepath.Join(outDir, fmt.Sprintf("%s-edited-%s.mp4", base, time.Now().Format("150405")))
+	partPath := outPath + ".part"
+	total := edl.OutputDuration()
+
+	emit := func(p ExportProgress) {
+		if onProgress != nil {
+			onProgress(p)
+		}
+	}
+	run := func(m ExportMode, enc EncoderInfo, stage string) error {
+		label := "Stream copy (no re-encode)"
+		var args []string
+		if m == ExportCopy {
+			args = buildCopyArgs(listPath, partPath)
+		} else {
+			label = enc.Label
+			args = buildReencodeArgs(srcPath, edl, overlayPaths, probe, enc, partPath)
+		}
+		emit(ExportProgress{Stage: stage, Mode: string(m), Encoder: label})
+		return r.runFFmpegWithProgress(ctx, args, total, func(pct float64) {
+			emit(ExportProgress{Percent: pct, Stage: "rendering", Mode: string(m), Encoder: label})
+		})
+	}
+
+	if mode == ExportCopy {
+		err = run(ExportCopy, EncoderInfo{}, "rendering")
+	}
+	if mode == ExportReencode || (err != nil && ctx.Err() == nil) {
+		enc := r.resolveExportEncoder()
+		stage := "rendering"
+		if mode == ExportCopy {
+			stage = "fallback"
+		}
+		err = run(ExportReencode, enc, stage)
+		if err != nil && ctx.Err() == nil && enc.IsHardware {
+			err = run(ExportReencode, r.softwareExportEncoder(), "fallback")
+		}
+	}
+
+	if ctx.Err() != nil {
+		_ = os.Remove(partPath)
+		return "", ErrRenderCancelled
+	}
+	if err != nil {
+		_ = os.Remove(partPath)
+		return "", err
+	}
+	if err := os.Rename(partPath, outPath); err != nil {
+		_ = os.Remove(partPath)
+		return "", err
+	}
+	emit(ExportProgress{Percent: 100, Stage: "done", Mode: string(mode)})
+	return outPath, nil
 }
