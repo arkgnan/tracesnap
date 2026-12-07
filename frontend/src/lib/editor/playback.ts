@@ -13,9 +13,12 @@ export interface PlayerCallbacks {
   onPlayingChange: (playing: boolean) => void;
 }
 
-/** true bila WebView kemungkinan bisa memutar MP4 H.264 (WebView2/WKWebView: ya; WebKitGTK: tergantung gst-libav). */
-export function canPlayMp4(): boolean {
-  if (typeof document === "undefined") return false;
+/** true bila WebView kemungkinan bisa memutar MP4 H.264 (WebView2/WKWebView: ya; WebKitGTK Linux: skip agar tidak crash GStreamer). */
+export function canPlayMp4(preferMjpeg = false): boolean {
+  if (preferMjpeg || typeof document === "undefined") return false;
+  if (typeof navigator !== "undefined" && /Linux/i.test(`${navigator.userAgent} ${navigator.platform}`)) {
+    return false;
+  }
   const v = document.createElement("video");
   return v.canPlayType('video/mp4; codecs="avc1.640028"') !== "" || v.canPlayType("video/mp4") !== "";
 }
@@ -104,6 +107,8 @@ export class VideoElementPlayer implements EdlPlayer {
 /** Fallback bila <video> tidak bisa memutar H.264: stream MJPEG per segmen dari server Go. */
 export class MjpegPlayer implements EdlPlayer {
   private timer: ReturnType<typeof setInterval> | null = null;
+  private seekTimer: ReturnType<typeof setTimeout> | null = null;
+  private lastSeekAt = 0;
   private lastT = 0;
 
   constructor(
@@ -117,8 +122,19 @@ export class MjpegPlayer implements EdlPlayer {
     const loc = locate(this.cb.getState(), t);
     if (!loc) return;
     this.lastT = t;
-    this.setSrc(`${this.streamBase}/frame?at=${loc.srcTime.toFixed(2)}&t=${Date.now()}`);
     this.cb.onTime(t);
+    const safeAt = Math.max(loc.segment.srcStart, Math.min(loc.srcTime, loc.segment.srcEnd - 0.08));
+    const emit = () => {
+      this.seekTimer = null;
+      this.lastSeekAt = performance.now();
+      this.setSrc(`${this.streamBase}/frame?at=${safeAt.toFixed(2)}&t=${Date.now()}`);
+    };
+    const elapsed = performance.now() - this.lastSeekAt;
+    if (elapsed >= 60) {
+      emit();
+    } else {
+      this.seekTimer = setTimeout(emit, 60 - elapsed);
+    }
   }
 
   play(from: number): void {
@@ -132,7 +148,10 @@ export class MjpegPlayer implements EdlPlayer {
     const wasPlaying = this.timer !== null;
     this.stopTimer();
     this.cb.onPlayingChange(false);
-    if (wasPlaying) this.seek(this.lastT); // bekukan pada frame terakhir
+    if (wasPlaying) {
+      this.lastSeekAt = 0;
+      this.seek(this.lastT); // bekukan pada frame terakhir seketika
+    }
   }
 
   destroy(): void {
@@ -143,6 +162,10 @@ export class MjpegPlayer implements EdlPlayer {
     if (this.timer) {
       clearInterval(this.timer);
       this.timer = null;
+    }
+    if (this.seekTimer) {
+      clearTimeout(this.seekTimer);
+      this.seekTimer = null;
     }
   }
 

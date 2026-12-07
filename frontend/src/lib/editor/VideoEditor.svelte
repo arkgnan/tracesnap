@@ -72,7 +72,7 @@
   let selectedOverlayId = $state("");
   let snapToKeyframes = $state(true);
   let jumpText = $state("");
-  let playerMode = $state<"video" | "mjpeg">(canPlayMp4() ? "video" : "mjpeg");
+  let playerMode = $state<"video" | "mjpeg">(untrack(() => (canPlayMp4(info.preferMJPEG) ? "video" : "mjpeg")));
   let mjpegSrc = $state("");
   let videoEl = $state<HTMLVideoElement | null>(null);
   let boxW = $state(0);
@@ -126,7 +126,7 @@
     if (mode === "video" && el) p = new VideoElementPlayer(el, callbacks);
     if (mode === "mjpeg") p = new MjpegPlayer(base, (u) => (mjpegSrc = u), callbacks);
     player = p;
-    p?.seek(untrack(() => playhead));
+    untrack(() => p?.seek(playhead));
     return () => p?.destroy();
   });
 
@@ -261,14 +261,17 @@
             : `Encoding • ${p.encoder}`;
     });
 
-    const fallbackTimer = setTimeout(() => {
-      if (playerMode === "video" && (!videoEl || videoEl.readyState < 1)) playerMode = "mjpeg";
-    }, 4000);
+    const fallbackTimer =
+      playerMode === "video"
+        ? setTimeout(() => {
+            if (playerMode === "video" && (!videoEl || videoEl.readyState < 1)) playerMode = "mjpeg";
+          }, 4000)
+        : null;
 
     window.addEventListener("keydown", handleKey);
     return () => {
       offProgress();
-      clearTimeout(fallbackTimer);
+      if (fallbackTimer !== null) clearTimeout(fallbackTimer);
       window.removeEventListener("keydown", handleKey);
     };
   });
@@ -290,7 +293,7 @@
         class="absolute inset-0 w-full h-full object-contain"
         onerror={() => (playerMode = "mjpeg")}
       ></video>
-    {:else}
+    {:else if mjpegSrc}
       <img src={mjpegSrc} alt="Recording preview" class="absolute inset-0 w-full h-full object-contain select-none" />
     {/if}
 

@@ -465,6 +465,7 @@ export namespace media {
 	    durationSec: number;
 	    streamURL: string;
 	    videoURL: string;
+	    preferMJPEG: boolean;
 	    probe: VideoProbe;
 	
 	    static createFrom(source: any = {}) {
@@ -476,6 +477,7 @@ export namespace media {
 	        this.durationSec = source["durationSec"];
 	        this.streamURL = source["streamURL"];
 	        this.videoURL = source["videoURL"];
+	        this.preferMJPEG = source["preferMJPEG"];
 	        this.probe = this.convertValues(source["probe"], VideoProbe);
 	    }
 	

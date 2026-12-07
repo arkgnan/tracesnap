@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -68,6 +69,9 @@ func TestPrepareVideoPreviewReturnsVideoURLAndProbe(t *testing.T) {
 	}
 	if info.Probe.Width != 640 || len(info.Probe.Keyframes) == 0 {
 		t.Fatalf("probe missing: %+v", info.Probe)
+	}
+	if info.PreferMJPEG != (runtime.GOOS == "linux") {
+		t.Fatalf("PreferMJPEG = %v, want %v", info.PreferMJPEG, runtime.GOOS == "linux")
 	}
 	if !strings.Contains(info.VideoURL, "/p/tok/video?v=") || !strings.HasSuffix(info.StreamURL, "/p/tok/stream") {
 		t.Fatalf("urls wrong: %+v", info)

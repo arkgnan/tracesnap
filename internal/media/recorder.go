@@ -111,6 +111,7 @@ type VideoPreviewInfo struct {
 	DurationSec float64    `json:"durationSec"`
 	StreamURL   string     `json:"streamURL"`
 	VideoURL    string     `json:"videoURL"`
+	PreferMJPEG bool       `json:"preferMJPEG"`
 	Probe       VideoProbe `json:"probe"`
 }
 
@@ -999,6 +1000,7 @@ func (r *RecorderManager) PrepareVideoPreview(videoPath string) (VideoPreviewInf
 		DurationSec: probe.DurationSec,
 		StreamURL:   base + "/stream",
 		VideoURL:    fmt.Sprintf("%s/video?v=%d", base, time.Now().UnixNano()),
+		PreferMJPEG: runtime.GOOS == "linux",
 		Probe:       probe,
 	}, nil
 }
