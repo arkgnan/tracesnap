@@ -80,3 +80,55 @@ func TestPackagesForBrowserSocket(t *testing.T) {
 	}
 }
 
+func TestBuildMDNSQueryPacket_PairingAndConnect(t *testing.T) {
+	pkt := buildMDNSQueryPacket("_adb-tls-pairing._tcp.local", true)
+	name, nextOff := readDNSName(pkt, 12)
+	if name != "_adb-tls-pairing._tcp.local" {
+		t.Fatalf("unexpected query name: %q", name)
+	}
+	if len(pkt) != nextOff+4 {
+		t.Fatalf("unexpected query packet len %d vs %d", len(pkt), nextOff+4)
+	}
+	qtype := binary.BigEndian.Uint16(pkt[nextOff : nextOff+2])
+	qclass := binary.BigEndian.Uint16(pkt[nextOff+2 : nextOff+4])
+	if qtype != 12 || qclass != 0x8001 {
+		t.Fatalf("unexpected qtype=%d qclass=0x%x", qtype, qclass)
+	}
+
+	mcastPkt := buildMDNSConnectQueryPacket(false)
+	cName, cOff := readDNSName(mcastPkt, 12)
+	if cName != "_adb-tls-connect._tcp.local" {
+		t.Fatalf("unexpected connect query name: %q", cName)
+	}
+	if qclassMC := binary.BigEndian.Uint16(mcastPkt[cOff+2 : cOff+4]); qclassMC != 0x0001 {
+		t.Fatalf("expected multicast qclass 0x0001, got 0x%x", qclassMC)
+	}
+}
+
+func TestParseADBMdnsServicesAndMatch(t *testing.T) {
+	raw := `List of discovered mdns services
+TraceSnap-a1b2c3d4       _adb-tls-pairing._tcp     192.168.1.45:37123
+adb-RRCT400KYVD-58cqP4   _adb-tls-connect._tcp     192.168.1.45:41823
+studio-other             _adb-tls-pairing._tcp     192.168.1.99:55861
+`
+	entries := parseADBMdnsServices(raw)
+	if len(entries) != 3 {
+		t.Fatalf("expected 3 entries, got %d (%+v)", len(entries), entries)
+	}
+	if entries[0].Instance != "TraceSnap-a1b2c3d4" || entries[0].IP != "192.168.1.45" || entries[0].Port != 37123 {
+		t.Fatalf("unexpected first entry: %+v", entries[0])
+	}
+	if !matchesPairingService(entries[0].Instance, "TraceSnap-a1b2c3d4") {
+		t.Fatalf("expected pairing service match")
+	}
+	if matchesPairingService(entries[2].Instance, "TraceSnap-a1b2c3d4") {
+		t.Fatalf("did not expect unrelated pairing service to match")
+	}
+	if !hasOnlineWirelessDevice("List of devices attached\n192.168.1.45:41823\tdevice\n", "192.168.1.45") {
+		t.Fatalf("expected online wireless device match")
+	}
+	if hasOnlineWirelessDevice("List of devices attached\n10.0.0.5:5555\tdevice\n", "192.168.1.45") {
+		t.Fatalf("should not match unrelated device IP when targetIP is known")
+	}
+}
+
