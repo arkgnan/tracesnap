@@ -241,16 +241,15 @@ func (r *RecorderManager) DetectBestEncoder() EncoderInfo {
 	r.mu.Unlock()
 
 	if r.ffmpegPath == "" {
-		return EncoderInfo{Codec: "libx264", Label: "Software (libx264 veryfast)", IsHardware: false}
+		cands := softwareEncoderCandidates(runtime.GOOS)
+		return cands[0]
 	}
 
-	encCmd := exec.Command(r.ffmpegPath, "-hide_banner", "-encoders")
-	sysbin.HideConsoleWindow(encCmd)
-	out, err := encCmd.Output()
-	if err != nil {
-		return EncoderInfo{Codec: "libx264", Label: "Software (libx264 veryfast)", IsHardware: false}
+	encList := r.listEncoders()
+	if encList == "" {
+		cands := softwareEncoderCandidates(runtime.GOOS)
+		return cands[0]
 	}
-	encList := string(out)
 
 	var candidates []EncoderInfo
 	switch runtime.GOOS {
@@ -277,7 +276,7 @@ func (r *RecorderManager) DetectBestEncoder() EncoderInfo {
 	var chosen EncoderInfo
 	found := false
 	for _, cand := range candidates {
-		if !strings.Contains(encList, cand.Codec) {
+		if !strings.Contains(encList, " "+cand.Codec+" ") {
 			continue
 		}
 		if (cand.Codec == "h264_vaapi" || cand.Codec == "h264_qsv") && cand.VAAPIDevice == "" {
@@ -291,11 +290,7 @@ func (r *RecorderManager) DetectBestEncoder() EncoderInfo {
 	}
 
 	if !found {
-		chosen = EncoderInfo{
-			Codec:      "libx264",
-			Label:      "Software (libx264 veryfast)",
-			IsHardware: false,
-		}
+		chosen = r.pickSoftwareEncoder(encList, r.probeEncoder)
 	}
 
 	r.mu.Lock()
@@ -1416,8 +1411,8 @@ func (r *RecorderManager) buildDesktopFFmpegCmd(ctx context.Context, enc Encoder
 			outFile,
 		)
 
-	default:
-		vf := fmt.Sprintf("scale=-2:'min(ih,%d)':flags=lanczos,format=yuv420p", spec.Height)
+	case "libx264":
+		vf := fmt.Sprintf("scale=-2:'trunc(min(ih,%d)/2)*2':flags=lanczos,format=yuv420p", spec.Height)
 		args = append(args, inputArgs...)
 		args = append(args,
 			"-vf", vf,
@@ -1425,6 +1420,24 @@ func (r *RecorderManager) buildDesktopFFmpegCmd(ctx context.Context, enc Encoder
 			"-preset", "veryfast",
 			"-tune", "zerolatency",
 			"-crf", spec.CRF,
+			"-maxrate", spec.MaxRate,
+			"-bufsize", spec.BufSize,
+			"-g", gopStr,
+			"-movflags", "+faststart",
+			outFile,
+		)
+
+	default:
+		codec := enc.Codec
+		if codec == "" {
+			codec = "mpeg4"
+		}
+		vf := fmt.Sprintf("scale=-2:'trunc(min(ih,%d)/2)*2':flags=lanczos,format=yuv420p", spec.Height)
+		args = append(args, inputArgs...)
+		args = append(args,
+			"-vf", vf,
+			"-c:v", codec,
+			"-b:v", spec.Bitrate,
 			"-maxrate", spec.MaxRate,
 			"-bufsize", spec.BufSize,
 			"-g", gopStr,
@@ -1536,13 +1549,30 @@ func (r *RecorderManager) buildScreencastFFmpegCmd(ctx context.Context, enc Enco
 			outFile,
 		)
 
-	default:
+	case "libx264":
 		args = append(args, inputArgs...)
 		args = append(args,
 			"-vf", scalePad+",format=yuv420p",
 			"-c:v", "libx264",
 			"-preset", "veryfast",
 			"-crf", spec.CRF,
+			"-maxrate", spec.MaxRate,
+			"-bufsize", spec.BufSize,
+			"-g", gopStr,
+			"-movflags", "+faststart",
+			outFile,
+		)
+
+	default:
+		codec := enc.Codec
+		if codec == "" {
+			codec = "mpeg4"
+		}
+		args = append(args, inputArgs...)
+		args = append(args,
+			"-vf", scalePad+",format=yuv420p",
+			"-c:v", codec,
+			"-b:v", spec.Bitrate,
 			"-maxrate", spec.MaxRate,
 			"-bufsize", spec.BufSize,
 			"-g", gopStr,

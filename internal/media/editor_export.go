@@ -132,12 +132,12 @@ func buildReencodeArgs(srcPath string, e EditDecisionList, overlayPaths []string
 }
 
 // softwareEncoderCandidates: urutan fallback encoder H.264 non-GPU-spesifik per OS.
-// BtbN LGPL (Windows/Linux) TIDAK punya libx264; punya h264_mf (Windows) & libopenh264.
+// Prioritaskan libx264 (build GPL); fallback ke h264_mf (Windows) & libopenh264 bila build LGPL dipakai.
 func softwareEncoderCandidates(goos string) []EncoderInfo {
 	x264 := EncoderInfo{Codec: "libx264", Label: "Software (libx264 veryfast)"}
 	openh264 := EncoderInfo{Codec: "libopenh264", Label: "Software (OpenH264)"}
 	if goos == "windows" {
-		return []EncoderInfo{{Codec: "h264_mf", Label: "Windows Media Foundation H.264"}, x264, openh264}
+		return []EncoderInfo{x264, {Codec: "h264_mf", Label: "Windows Media Foundation H.264"}, openh264}
 	}
 	return []EncoderInfo{x264, openh264}
 }

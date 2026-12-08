@@ -61,3 +61,21 @@ func TestSafeJoinRejectsZipSlip(t *testing.T) {
 		t.Fatalf("expected zip-slip path traversal to be rejected")
 	}
 }
+
+func TestResolveToolSpecUsesGPLFFmpeg(t *testing.T) {
+	winSpec, err := resolveToolSpec(t.Context(), "ffmpeg", "windows", "amd64")
+	if err != nil {
+		t.Fatalf("windows ffmpeg spec: %v", err)
+	}
+	if winSpec.url != "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip" {
+		t.Fatalf("unexpected windows ffmpeg url: %s", winSpec.url)
+	}
+
+	linSpec, err := resolveToolSpec(t.Context(), "ffmpeg", "linux", "amd64")
+	if err != nil {
+		t.Fatalf("linux ffmpeg spec: %v", err)
+	}
+	if linSpec.url != "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-linux64-gpl.tar.xz" {
+		t.Fatalf("unexpected linux ffmpeg url: %s", linSpec.url)
+	}
+}

@@ -68,11 +68,10 @@ func (r *RecorderManager) listEncoders() string {
 	return string(out)
 }
 
-// softwareExportEncoder memilih encoder fallback pertama yang ada di build FFmpeg aktif dan lolos probe.
-func (r *RecorderManager) softwareExportEncoder() EncoderInfo {
-	list := r.listEncoders()
+// pickSoftwareEncoder memilih encoder software/OS pertama yang tersedia di encList dan lolos probe.
+func (r *RecorderManager) pickSoftwareEncoder(encList string, probe func(EncoderInfo) bool) EncoderInfo {
 	for _, c := range softwareEncoderCandidates(runtime.GOOS) {
-		if strings.Contains(list, " "+c.Codec+" ") && r.probeEncoder(c) {
+		if strings.Contains(encList, " "+c.Codec+" ") && probe(c) {
 			return c
 		}
 	}
@@ -80,8 +79,13 @@ func (r *RecorderManager) softwareExportEncoder() EncoderInfo {
 	return EncoderInfo{Codec: "mpeg4", Label: "MPEG-4 Part 2 (fallback)"}
 }
 
-// resolveExportEncoder memakai encoder hardware hasil deteksi recorder; bila tidak ada hardware,
-// jangan percaya label "libx264" dari DetectBestEncoder (tidak ada di build LGPL) dan pilih ulang.
+// softwareExportEncoder memilih encoder fallback pertama yang ada di build FFmpeg aktif dan lolos probe.
+func (r *RecorderManager) softwareExportEncoder() EncoderInfo {
+	return r.pickSoftwareEncoder(r.listEncoders(), r.probeEncoder)
+}
+
+// resolveExportEncoder memakai encoder hardware hasil deteksi recorder,
+// atau memilih ulang software fallback yang terverifikasi tersedia di build FFmpeg aktif.
 func (r *RecorderManager) resolveExportEncoder() EncoderInfo {
 	if enc := r.DetectBestEncoder(); enc.IsHardware {
 		return enc

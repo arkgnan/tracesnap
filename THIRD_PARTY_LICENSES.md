@@ -17,12 +17,12 @@ TraceSnap interacts with external CLI utilities (discovered from `PATH` or downl
 * **Integration:** Executed as an external process for *Showcase Mode* interactive mirroring and zero-copy H.264 mobile screen capture.
 
 ### 1.3 `ffmpeg`
-* **Upstream:** FFmpeg Developers (`https://ffmpeg.org`)
-* **SPDX License:** `LGPL-2.1-or-later` (`https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html`) — or `GPL-2.0-or-later` when using a user-installed system FFmpeg build compiled with optional `libx264`.
+* **Upstream:** FFmpeg Developers (`https://ffmpeg.org`), BtbN FFmpeg-Builds (`https://github.com/BtbN/FFmpeg-Builds` — Windows/Linux GPL builds), and evermeet.cx (`https://evermeet.cx/ffmpeg/` — macOS static builds)
+* **SPDX License:** `GPL-3.0-or-later` (`https://www.gnu.org/licenses/gpl-3.0.html`) / `GPL-2.0-or-later` (`https://www.gnu.org/licenses/old-licenses/gpl-2.0.html`) for the on-demand GPL builds with `libx264` (or `LGPL-2.1-or-later` when using an LGPL system FFmpeg build).
 * **Integration & Compliance Notes:**
-  * TraceSnap does **not** link against `libavcodec` / `libavformat` in-process; it invokes `ffmpeg` strictly as a standalone CLI subprocess over standard I/O pipes (`os/exec`).
-  * Hardware encoders (`h264_nvenc`, `h264_vaapi`, `h264_qsv`, `h264_amf`, `h264_videotoolbox`) are prioritized automatically, with software H.264 encoding used only when no GPU encoder is available on the host.
-  * Source archives for official FFmpeg releases are published at `https://ffmpeg.org/download.html`.
+  * TraceSnap (MIT-licensed) does **not** bundle `ffmpeg` in its release binaries/installers and does **not** link against `libavcodec` / `libavformat` in-process; it resolves user-installed `ffmpeg` from `PATH` or downloads the external binary on demand to the user data directory, invoking it strictly as a standalone CLI subprocess via `os/exec`.
+  * Hardware encoders (`h264_nvenc`, `h264_vaapi`, `h264_qsv`, `h264_amf`, `h264_videotoolbox`) are prioritized automatically, falling back to software `libx264` (with `h264_mf` / `libopenh264` / `mpeg4` fallbacks if an LGPL build is already present).
+  * Source archives for FFmpeg, x264, and automated build scripts are published at `https://ffmpeg.org/download.html`, `https://www.videolan.org/developers/x264.html`, and `https://github.com/BtbN/FFmpeg-Builds`.
 
 ---
 

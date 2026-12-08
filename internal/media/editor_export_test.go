@@ -121,7 +121,7 @@ func TestSoftwareEncoderCandidates(t *testing.T) {
 		}
 		return out
 	}
-	if got := codecs(softwareEncoderCandidates("windows")); !reflect.DeepEqual(got, []string{"h264_mf", "libx264", "libopenh264"}) {
+	if got := codecs(softwareEncoderCandidates("windows")); !reflect.DeepEqual(got, []string{"libx264", "h264_mf", "libopenh264"}) {
 		t.Fatalf("windows candidates = %v", got)
 	}
 	if got := codecs(softwareEncoderCandidates("linux")); !reflect.DeepEqual(got, []string{"libx264", "libopenh264"}) {

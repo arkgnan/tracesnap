@@ -187,14 +187,14 @@ func resolveToolSpec(ctx context.Context, tool, goos, goarch string) (downloadSp
 		case "windows":
 			return downloadSpec{
 				tool:      "ffmpeg",
-				url:       "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-lgpl.zip",
+				url:       "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip",
 				format:    formatZip,
 				targetSub: "ffmpeg",
 			}, nil
 		case "linux":
-			asset := "ffmpeg-master-latest-linux64-lgpl.tar.xz"
+			asset := "ffmpeg-master-latest-linux64-gpl.tar.xz"
 			if goarch == "arm64" {
-				asset = "ffmpeg-master-latest-linuxarm64-lgpl.tar.xz"
+				asset = "ffmpeg-master-latest-linuxarm64-gpl.tar.xz"
 			}
 			return downloadSpec{
 				tool:      "ffmpeg",
