@@ -197,7 +197,7 @@
 
   <div
     bind:this={trackEl}
-    class="relative h-14 rounded-md bg-slate-950 border border-slate-800 cursor-pointer overflow-hidden"
+    class="relative h-16 rounded-md bg-slate-950 border border-slate-800 cursor-pointer overflow-hidden"
     role="slider"
     aria-label="Timeline"
     aria-valuemin={0}
@@ -217,9 +217,9 @@
         tabindex="-1"
         onpointerdown={(e) => onSegDown(e, i)}
       >
-        <div class="flex h-full opacity-80 pointer-events-none">
+        <div class="flex h-full bg-slate-950/90 opacity-90 pointer-events-none">
           {#each thumbsFor(seg) as th}
-            <img src="data:image/jpeg;base64,{th}" alt="" class="h-full flex-1 min-w-0 object-cover" draggable="false" />
+            <img src="data:image/jpeg;base64,{th}" alt="" class="h-full flex-1 min-w-0 object-contain border-r border-slate-900/70 last:border-r-0" draggable="false" />
           {/each}
         </div>
         {#each keyframeTicks(seg) as kx}

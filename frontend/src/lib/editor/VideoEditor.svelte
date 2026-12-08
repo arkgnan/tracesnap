@@ -22,7 +22,7 @@
     type EditState,
   } from "./edl";
   import { commit, initHistory, redo, undo } from "./history";
-  import { formatTime, parseTimeInput } from "./geometry";
+  import { filmstripCount, formatTime, parseTimeInput } from "./geometry";
   import { rasterizeOverlay } from "./textRaster";
   import {
     MjpegPlayer,
@@ -277,7 +277,8 @@
   }
 
   onMount(() => {
-    void GetVideoFilmstrip(srcPath, sourceDuration, 16)
+    const thumbCount = filmstripCount(videoW, videoH, sourceDuration);
+    void GetVideoFilmstrip(srcPath, sourceDuration, thumbCount)
       .then((f) => (filmstrip = f ?? []))
       .catch(() => (filmstrip = []));
 

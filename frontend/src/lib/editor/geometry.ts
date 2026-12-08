@@ -37,3 +37,18 @@ export function rulerStep(totalSec: number, widthPx: number): number {
   const pxPerSec = widthPx / Math.max(totalSec, 0.001);
   return RULER_STEPS.find((s) => s * pxPerSec >= 60) ?? RULER_STEPS[RULER_STEPS.length - 1];
 }
+
+/** Hitung jumlah thumbnail filmstrip adaptif sesuai rasio video & lebar track timeline. */
+export function filmstripCount(
+  mediaW: number,
+  mediaH: number,
+  durationSec: number,
+  trackWidthPx = 680,
+  trackHeightPx = 64,
+): number {
+  if (durationSec <= 0) return 8;
+  const aspect = mediaW > 0 && mediaH > 0 ? mediaW / mediaH : 16 / 9;
+  const tileW = Math.min(Math.max(Math.round(trackHeightPx * aspect), 32), 104);
+  const byTrack = Math.round(Math.max(trackWidthPx, 320) / tileW);
+  return Math.min(Math.max(byTrack, 8), 24);
+}

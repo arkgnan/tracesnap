@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { containRect, formatTime, parseTimeInput, rulerStep } from "./geometry";
+import { containRect, filmstripCount, formatTime, parseTimeInput, rulerStep } from "./geometry";
 
 describe("geometry", () => {
   it("containRect letterboxes like object-fit: contain", () => {
@@ -32,5 +32,13 @@ describe("geometry", () => {
     expect(rulerStep(60, 600)).toBe(10);
     expect(rulerStep(5, 1000)).toBe(0.5);
     expect(rulerStep(3600, 600)).toBe(600);
+  });
+
+  it("filmstripCount adapts to portrait mobile vs landscape desktop", () => {
+    expect(filmstripCount(1080, 2400, 8.6)).toBeGreaterThanOrEqual(18);
+    const desk = filmstripCount(1920, 1080, 15);
+    expect(desk).toBeGreaterThanOrEqual(8);
+    expect(desk).toBeLessThanOrEqual(12);
+    expect(filmstripCount(0, 0, 0)).toBe(8);
   });
 });

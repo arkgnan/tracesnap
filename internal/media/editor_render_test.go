@@ -143,3 +143,17 @@ func TestExtractFilmstrip(t *testing.T) {
 		t.Fatalf("thumbnail must be 160px JPEG, got %+v %v", cfg, err)
 	}
 }
+
+func TestBuildFilmstripArgs(t *testing.T) {
+	fullArgs := buildFilmstripArgs("clip.mp4", 8.6, 21, false)
+	for _, a := range fullArgs {
+		if a == "-skip_frame" || a == "nokey" {
+			t.Fatalf("full decode pass should not include -skip_frame nokey: %v", fullArgs)
+		}
+	}
+	assertContainsPair(t, fullArgs, "-frames:v", "21")
+
+	kfArgs := buildFilmstripArgs("long.mp4", 60, 12, true)
+	assertContainsPair(t, kfArgs, "-skip_frame", "nokey")
+	assertContainsPair(t, kfArgs, "-frames:v", "12")
+}
